@@ -112,3 +112,23 @@ func IsFail(err error) bool {
 	var f *failure
 	return errors.As(err, &f)
 }
+
+// unsuccessful is a run with a result that still did not succeed.
+type unsuccessful struct{ msg string }
+
+func (u *unsuccessful) Error() string { return u.msg }
+
+// Unsuccessful is an error Run returns together with a result: the result
+// is reported as usual and the run as failed, as ping does at 100% loss:
+// exit 1 after the result in a shell and rite, isError over MCP with the
+// result still in structuredContent. The message, when not empty, follows the result (on
+// stderr in a shell and rite). The run is recorded as StatusFailed.
+func Unsuccessful(format string, args ...any) error {
+	return &unsuccessful{msg: fmt.Sprintf(format, args...)}
+}
+
+func asUnsuccessful(err error) (*unsuccessful, bool) {
+	var u *unsuccessful
+	ok := errors.As(err, &u)
+	return u, ok
+}

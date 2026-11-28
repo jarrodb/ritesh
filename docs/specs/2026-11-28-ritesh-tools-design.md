@@ -82,6 +82,7 @@ The host chooses; the tool does not.
 | success | output, exit 0 | result |
 | argv fails parsing, the schema, or a format flag conflict | usage on stderr, exit 2 | input failing the schema: result with `isError: true` and the validation message (the SDK's typed handler does this before the tool runs) |
 | `tool.Fail` | message on stderr, exit 1 | `isError: true`, the message as text |
+| `tool.Unsuccessful` with a result (ping at 100% loss) | the result as usual, then the message (if any) on stderr, exit 1 | `isError: true`, the result's text and the message, `structuredContent` the result |
 | unexpected error or panic | CLI: `internal error:` and the error on stderr (the shell's user is the operator). rite: `internal error`, details in the host log only. Exit 70 | `isError: true`, `internal error`; details in the host log only |
 | `Tool.Timeout` passed | exit 124 | `isError: true`, "stopped after N s" |
 | interrupted (^C) | exit 130 | cancelled by the client; no result |
