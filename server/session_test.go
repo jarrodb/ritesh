@@ -322,8 +322,19 @@ func TestOnSessionPanic(t *testing.T) {
 		})
 	})
 	c := h.dial(nil)
-	c.response(c.request("rite.hello", helloParamsFor(testToken, "")))
-	c.wantClose(closeServerError)
+	c.request("rite.hello", helloParamsFor(testToken, ""))
+	// The hook runs after the hello result is queued; the close can reach
+	// the writer first, so the result may or may not arrive before it.
+	m, err := c.readErr()
+	if err == nil {
+		if got, ok := m["id"].(float64); !ok || got != 1 {
+			t.Fatalf("want the hello result or the close, got %v", m)
+		}
+		_, err = c.readErr()
+	}
+	if got := websocket.CloseStatus(err); got != closeServerError {
+		t.Fatalf("want close %d, got %d (%v)", closeServerError, got, err)
+	}
 	h.awaitHandled(1)
 
 	c, _ = h.connect()
