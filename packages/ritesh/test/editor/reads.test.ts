@@ -255,3 +255,33 @@ describe("key eggs", () => {
     expect(await line(r, K.enter)).toBe("xyzzyxyzzyxyzzy")
   })
 })
+
+describe("cancelText", () => {
+  it("ends a command's read with null, leaving an empty line blank, and the next prompt reads", async () => {
+    const r = rig()
+    const read = r.editor.readText()
+    await r.typed("")
+    r.editor.cancelText()
+    expect(await read).toBeNull()
+    const next = r.editor.readLine()
+    r.type("ls" + K.enter)
+    expect(await next).toBe("ls")
+  })
+
+  it("keeps what was typed on its line", async () => {
+    const r = rig()
+    const read = r.editor.readText("> ")
+    await r.typed("half")
+    r.editor.cancelText()
+    expect(await read).toBeNull()
+    expect(r.lines()[0]).toBe("> half")
+  })
+
+  it("leaves a command line alone", async () => {
+    const r = rig()
+    const read = r.editor.readLine()
+    r.editor.cancelText()
+    r.type("pwd" + K.enter)
+    expect(await read).toBe("pwd")
+  })
+})
