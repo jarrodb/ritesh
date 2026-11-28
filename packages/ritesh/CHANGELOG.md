@@ -1,5 +1,11 @@
 # riteshjs
 
+## 0.3.0
+
+### Minor Changes
+
+- 6d86f82: Remote: `toolSchemas` asks a rite.1 server for its tool commands' JSON Schemas (capability `tool.schema`); a command's `info().schemas` holds them, and `link.hello.capabilities` lists the server's capabilities.
+
 ## 0.2.0
 
 ### Minor Changes
