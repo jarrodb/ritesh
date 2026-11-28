@@ -185,3 +185,65 @@ describe("rite host surface", () => {
     rite.dispose()
   })
 })
+
+describe("rite with a remote", () => {
+  it("returns to the prompt after a remote command that had the terminal as stdin", async () => {
+    const { FakeNet, accept, idOf, methodOf, paramsOf } = await import("./remote/support.js")
+    const { createRemote } = await import("../src/remote/client.js")
+    const net = new FakeNet()
+    const remote = createRemote({ url: "wss://test.invalid/rite", at: "/srv", bin: "/usr/bin", token: () => "t", connect: "eager", socket: net.factory, commands: ["count"] })
+    const h = headlessTerm(80, 24)
+    const rite = createRiteOn(h.term, { hostname: "test", user: "guest", history: "memory", remote })
+    await rite.ready
+    const socket = await accept(net)
+    await settle(h)
+    h.type("count\r")
+    // The shell takes a few turns of the event loop to start the command.
+    await settle(h)
+    let start: unknown
+    for (;;) {
+      start = await socket.take()
+      if (methodOf(start) === "proc.start") break
+    }
+    expect((paramsOf(start).stdio as { stdin: string }).stdin).toBe("tty")
+    const pid = paramsOf(start).pid
+    socket.receive({ jsonrpc: "2.0", id: idOf(start), result: {} })
+    // The client starts reading the terminal for the process, as in a browser.
+    await settle(h)
+    socket.receive({ jsonrpc: "2.0", method: "proc.stdout", params: { pid, data: "1\n2\n" } })
+    socket.receive({ jsonrpc: "2.0", method: "proc.exit", params: { pid, code: 0 } })
+    await settle(h)
+    h.type("echo back\r")
+    await settle(h)
+    const s = screen(h)
+    expect(s).toMatch(/guest@test ~ % echo back\nback/)
+    rite.dispose()
+  })
+
+  it("keeps a remote command's last output when it has no newline", async () => {
+    const { FakeNet, accept, idOf, methodOf, paramsOf } = await import("./remote/support.js")
+    const { createRemote } = await import("../src/remote/client.js")
+    const net = new FakeNet()
+    const remote = createRemote({ url: "wss://test.invalid/rite", at: "/srv", bin: "/usr/bin", token: () => "t", connect: "eager", socket: net.factory, commands: ["count"] })
+    const h = headlessTerm(80, 24)
+    const rite = createRiteOn(h.term, { hostname: "test", user: "guest", history: "memory", remote })
+    await rite.ready
+    const socket = await accept(net)
+    await settle(h)
+    h.type("count\r")
+    await settle(h)
+    let start: unknown
+    do start = await socket.take()
+    while (methodOf(start) !== "proc.start")
+    const pid = paramsOf(start).pid
+    socket.receive({ jsonrpc: "2.0", id: idOf(start), result: {} })
+    await settle(h)
+    socket.receive({ jsonrpc: "2.0", method: "proc.stdout", params: { pid, data: "no newline" } })
+    // The output is on the screen before the command ends.
+    await settle(h)
+    socket.receive({ jsonrpc: "2.0", method: "proc.exit", params: { pid, code: 0 } })
+    await settle(h)
+    expect(screen(h)).toContain("no newline")
+    rite.dispose()
+  })
+})

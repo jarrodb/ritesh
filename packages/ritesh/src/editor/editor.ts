@@ -43,6 +43,13 @@ export interface Editor {
   run(line: string): void
   /** ^C from the program: abandons the line being read. */
   interrupt(): void
+  /**
+   * Ends a command's read (readText, readSecret) because the command no
+   * longer wants it: it exited, or its stdin was closed. The read resolves
+   * null; an empty one writes nothing, so output on its line stays. A command line
+   * (readLine) is not touched.
+   */
+  cancelText(): void
   /** Prints text above the prompt and redraws the line. */
   notify(text: string): void
   /** Recorded lines, oldest first. */
@@ -652,6 +659,17 @@ export function createEditor(options: EditorOptions): Editor {
     interrupt() {
       queue.length = 0
       if (active && abandon(active, false)) draw(active)
+    },
+    cancelText() {
+      const r = active
+      if (!r || r.mode === "shell") return
+      cancelCompletion(r)
+      active = undefined
+      // An empty read leaves the screen alone: the command's last output
+      // may share its line, and the next read marks a line left open.
+      if (r.text === "") drawn = undefined
+      else close(r, "")
+      void written.then(() => { r.resolve(null) })
     },
     notify(text) {
       if (disposed) return

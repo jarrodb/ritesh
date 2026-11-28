@@ -61,6 +61,9 @@ export function createRiteOn(term: Term, options: Omit<HostOptions, "element">):
         if (line === null) c.close()
         else c.enqueue(line + "\n")
       },
+      // The process is gone (a remote command reads its tty from the start):
+      // end the read, or the next prompt finds a line already being read.
+      cancel: () => { ref.editor?.cancelText() },
     }),
     history: () => ref.editor?.history() ?? [],
     onExit: () => { ended = true },
