@@ -1,0 +1,168 @@
+package tool
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+// MCPOptions configure the MCP adapter.
+type MCPOptions struct {
+	// Principal names the caller of a request. Nil: "local", as for stdio.
+	Principal func(req *mcp.CallToolRequest) string
+	// Log receives internal errors, whose details never reach the client.
+	// Nil: slog.Default().
+	Log *slog.Logger
+	// Server options for mcp.NewServer.
+	Server *mcp.ServerOptions
+}
+
+// MCPServer returns an MCP server serving every registered tool, through the
+// SDK's typed AddTool with the registry's schemas. The host picks the
+// transport: server.Run(ctx, &mcp.StdioTransport{}), or streamable HTTP.
+func MCPServer(r *Registry, impl *mcp.Implementation, o MCPOptions) *mcp.Server {
+	if o.Log == nil {
+		o.Log = slog.Default()
+	}
+	s := mcp.NewServer(impl, o.Server)
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, n := range r.order {
+		r.tools[n].addMCP(s, r, o)
+	}
+	return s
+}
+
+func (e *typed[In, Out, Event]) addMCP(s *mcp.Server, r *Registry, o MCPOptions) {
+	inf := e.inf
+	open := inf.Annotations.OpenWorld
+	destructive := inf.Annotations.Destructive
+	t := &mcp.Tool{
+		Name:         inf.Name,
+		Title:        inf.Summary,
+		Description:  inf.Description,
+		InputSchema:  inf.Input,
+		OutputSchema: inf.Output,
+		Annotations: &mcp.ToolAnnotations{
+			ReadOnlyHint:    inf.Annotations.ReadOnly,
+			IdempotentHint:  inf.Annotations.Idempotent,
+			DestructiveHint: &destructive,
+			OpenWorldHint:   &open,
+		},
+	}
+	mcp.AddTool(s, t, func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
+		var zero Out
+		c := Call{Principal: "local", Adapter: "mcp", Tool: inf.Name}
+		if o.Principal != nil {
+			c.Principal = o.Principal(req)
+		}
+		start := time.Now()
+		record := func(st Status, err error) {
+			if r.Hooks.Record != nil {
+				r.Hooks.Record(ctx, c, Outcome{Status: st, Duration: time.Since(start), Err: err})
+			}
+		}
+		// The tool's own unexpected error: a tool error the agent can see,
+		// without its details.
+		internal := func(err error) (*mcp.CallToolResult, Out, error) {
+			o.Log.Error("tool: internal error", "tool", inf.Name, "principal", c.Principal, "err", err)
+			record(StatusInternal, err)
+			return nil, zero, errors.New("internal error")
+		}
+		// The adapter's fault (rendering, a result failing its schema): a
+		// protocol error.
+		serverFault := func(what string, err error) (*mcp.CallToolResult, Out, error) {
+			o.Log.Error("tool: "+what, "tool", inf.Name, "principal", c.Principal, "err", err)
+			record(StatusInternal, err)
+			return nil, zero, &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: "internal error"}
+		}
+		if r.Hooks.Admit != nil {
+			if err := r.Hooks.Admit(ctx, c); err != nil {
+				record(StatusRefused, err)
+				return nil, zero, err
+			}
+		}
+
+		// Events go as progress notifications when the client asked for them:
+		// a counter for progress and the event's text as the message.
+		// sendMu orders numbering and sending, so progress only rises; errMu
+		// guards renderErr alone, so reading it never waits on a stuck send.
+		token := req.Params.GetProgressToken()
+		var sendMu, errMu sync.Mutex
+		var n float64
+		var done atomic.Bool
+		var renderErr error
+		failed := func() error {
+			errMu.Lock()
+			defer errMu.Unlock()
+			return renderErr
+		}
+		emit := func(ev any) {
+			if token == nil || req.Session == nil || done.Load() || failed() != nil {
+				return
+			}
+			sendMu.Lock()
+			defer sendMu.Unlock()
+			if done.Load() {
+				return // events after the run ended are dropped
+			}
+			var b bytes.Buffer
+			if err := e.renderEvent(&b, ev, Render{}); err != nil {
+				errMu.Lock()
+				if renderErr == nil {
+					renderErr = err
+				}
+				errMu.Unlock()
+				return
+			}
+			if done.Load() {
+				return // the run ended while this event rendered
+			}
+			n++
+			_ = req.Session.NotifyProgress(ctx, &mcp.ProgressNotificationParams{
+				ProgressToken: token, Progress: n, Message: strings.TrimRight(b.String(), "\n"),
+			})
+		}
+
+		out, status, err := runGuarded(ctx, e, c, in, emit, e.t.Timeout)
+		done.Store(true)
+		failedRender := failed()
+		if failedRender != nil {
+			return serverFault("an event failed to render", failedRender)
+		}
+		switch status {
+		case StatusOK:
+		case StatusFailed:
+			record(status, err)
+			return nil, zero, err
+		case StatusTimeout:
+			record(status, err)
+			return nil, zero, fmt.Errorf("stopped after %s", e.t.Timeout)
+		case StatusInterrupted:
+			record(status, err)
+			return nil, zero, err
+		default:
+			return internal(err)
+		}
+		// A result that fails its own schema is the server's fault: a protocol
+		// error, not a tool error.
+		if verr := guard(func() error { return e.validateOut(out) }); verr != nil {
+			return serverFault("the result does not match its schema", verr)
+		}
+		var text bytes.Buffer
+		if rerr := guard(func() error { return e.renderResult(&text, out, Render{}) }); rerr != nil {
+			return serverFault("the result failed to render", rerr)
+		}
+		record(StatusOK, nil)
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text.String()}}}, out.(Out), nil
+	})
+}

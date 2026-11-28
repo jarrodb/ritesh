@@ -1,6 +1,6 @@
 // Narrows what the server sends into contract types. Nothing from the wire is
 // trusted to have its declared shape.
-import type { Candidate, CommandInfo, Entry, FlagDef, Stat } from "../contracts.js"
+import type { Candidate, CommandInfo, Entry, FlagDef, Stat, ToolSchemas } from "../contracts.js"
 import type { HelloResult } from "./protocol.gen.js"
 import { isRecord } from "./wire.js"
 
@@ -10,6 +10,8 @@ export interface Hello {
   session: string
   commands: CommandInfo[]
   limits: Limits
+  /** The server's capabilities; unknown ones are kept and ignored. */
+  capabilities: string[]
 }
 
 /**
@@ -44,6 +46,13 @@ function parseFlag(value: unknown): FlagDef | undefined {
   }
 }
 
+/** Schemas count only as a set: an input and an output, and an event when sent. */
+function parseSchemas(value: Record<string, unknown>): ToolSchemas | undefined {
+  const { inputSchema: input, outputSchema: output, eventSchema: event } = value
+  if (!isRecord(input) || !isRecord(output) || (event !== undefined && !isRecord(event))) return undefined
+  return { input, output, ...(event !== undefined ? { event } : {}) }
+}
+
 function parseCommand(value: unknown): CommandInfo | undefined {
   if (!isRecord(value)) return undefined
   const { name, summary, usage } = value
@@ -68,6 +77,8 @@ function parseCommand(value: unknown): CommandInfo | undefined {
     }
     info.subcommands = subcommands
   }
+  const schemas = parseSchemas(value)
+  if (schemas) info.schemas = schemas
   return info
 }
 
@@ -85,6 +96,7 @@ export function parseHello(value: unknown): Hello | undefined {
     session: value.session,
     commands: [...commands.values()],
     limits: { maxMessageBytes, maxProcs, maxOutputBytes, idleSeconds },
+    capabilities: (items(value.capabilities) ?? []).filter((c): c is string => typeof c === "string"),
   }
 }
 

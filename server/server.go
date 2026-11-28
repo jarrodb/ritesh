@@ -112,10 +112,17 @@ func (s *Server) Mount(path string, fsys fs.FS) {
 
 // Command registers a command. Commands are reported to clients in the order
 // they were registered. Command panics on an empty or repeated name, a nil
-// Run, or an unknown flag type.
+// Run, an unknown flag type, or a schema that is not a JSON object.
 func (s *Server) Command(c Command) {
 	if c.Name == "" || c.Run == nil {
 		panic("server: Command needs a Name and a Run")
+	}
+	if c.Schemas != nil {
+		sc, ok := c.Schemas.compact()
+		if !ok {
+			panic(fmt.Sprintf("server: Command(%q): a schema is not a JSON object", c.Name))
+		}
+		c.Schemas = sc
 	}
 	if len(c.Flags) > 0 {
 		flags := make(map[string]Flag, len(c.Flags))
@@ -167,14 +174,17 @@ func (s *Server) lookup(name string) *Command {
 	return s.lookupLocked(name)
 }
 
-func (s *Server) commandInfos() []commandInfo {
+// commandInfos returns the commands as rite.hello reports them, with their
+// schemas when schemas is set, and whether any is a tool command.
+func (s *Server) commandInfos(schemas bool) (infos []commandInfo, tools bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	out := make([]commandInfo, 0, len(s.commands))
+	infos = make([]commandInfo, 0, len(s.commands))
 	for _, c := range s.commands {
-		out = append(out, c.info())
+		infos = append(infos, c.info(schemas))
+		tools = tools || c.Schemas != nil
 	}
-	return out
+	return infos, tools
 }
 
 func (s *Server) fileSystem() fileSystem {

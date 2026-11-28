@@ -60,6 +60,26 @@ flowchart LR
   server --> cmds[commands]
 ```
 
+### Tools
+
+`github.com/jarrodb/ritesh/server/tool` defines a command once, with a typed input, result, and events, and serves it three ways: as a command in a shell (`tool.CLI`), as a rite command (`tool.AddRite`), and as an MCP tool for agents (`tool.MCPServer`, over the official Go SDK). argv, `--help`, and validation come from the input's JSON Schema; `--json` and `--jsonl` give the result as JSON. Design: [docs/specs/2026-11-28-ritesh-tools-design.md](docs/specs/2026-11-28-ritesh-tools-design.md).
+
+```go
+type pingIn struct {
+	Host  string `json:"host" arg:"1" jsonschema:"the host to ping"`
+	Count int    `json:"count,omitempty" short:"c" jsonschema:"how many probes"`
+}
+
+reg := tool.NewRegistry()
+tool.MustRegister(reg, tool.Tool[pingIn, pingOut, tool.None]{Name: "ping", Summary: "ping a host", Run: ping})
+
+tool.AddRite(srv, reg, tool.RiteOptions{})                                   // rite terminal
+mcpSrv := tool.MCPServer(reg, &mcp.Implementation{Name: "x", Version: "1"}, tool.MCPOptions{}) // agents
+os.Exit(tool.CLI(ctx, reg, os.Args[1:], tool.IO{Stdout: os.Stdout, Stderr: os.Stderr}))  // shell
+```
+
+A client that wants the schemas passes `toolSchemas: true` to `remote()`.
+
 ## Develop
 
 ```sh

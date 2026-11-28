@@ -11,7 +11,7 @@ First users: a network tools project, then mdm's `mdm` commands.
 ## Constraints
 
 - Go first, in the `ritesh/server` module, as package `github.com/jarrodb/ritesh/server/tool`. A TypeScript mirror for browser commands waits for a consumer that needs it.
-- MCP through the official Go SDK (`github.com/modelcontextprotocol/go-sdk`, v1.7.0 at the time of writing, which implements the 2026-07-28 revision; verify the pin when building).
+- MCP through the official Go SDK (`github.com/modelcontextprotocol/go-sdk`, v1.8.0 when phase 1 was built; schemas through `github.com/google/jsonschema-go` v0.4.3, the version the SDK uses).
 - rite.1 changes are additive, and a 0.2 client keeps its help and completion against a server with tools.
 - The adapters add no network access of their own.
 
@@ -49,16 +49,16 @@ reg := tool.NewRegistry()
 tool.Register(reg, ping.Tool)      // generic: keeps In, Out, Event typed
 ```
 
-`Register` builds the schemas once and stores the tool behind an interface (`entry[In, Out, Event]`) whose methods add it to each adapter with its types intact, so the MCP adapter calls the SDK's typed `AddTool[In, Out]` with exactly the schemas the CLI validates against. Registration fails on: unsupported field types, duplicate names, short flags, or JSON names, misordered `arg` tags, and a field named `help`, `json`, or `jsonl`. A compile test registers two tools of different types.
+`Register` builds the schemas once and stores the tool behind an interface (`entry[In, Out, Event]`) whose methods add it to each adapter with its types intact, so the MCP adapter calls the SDK's typed `AddTool[In, Out]` with exactly the schemas the CLI validates against. Registration fails on: a name MCP cannot publish (1 to 128 of `A-Z a-z 0-9 _ - .`), `help` or a name starting with `-`, unsupported field types, duplicate names, short flags, or JSON names, misordered `arg` tags, and a field named `help`, `json`, or `jsonl`. A compile test registers two tools of different types.
 
 ## Input from argv
 
-v1 takes fields of `bool`, string, integer, float, and slices of those. Nested structs, maps, and pointers fail registration.
+v1 takes fields of `bool`, string, integer, float, and slices of strings and numbers. Slices of booleans, nested structs, maps, and pointers fail registration: a repeated boolean has no clean argv form.
 
-- Each field is a flag `--name` (its JSON name), with `short:"c"` for `-c`. `--name=v` and `--name v` both work; `-c5` and `-c 5` both work; booleans combine (`-46`).
-- Booleans take no value; `--no-name` sets false. Slices repeat (`--resolver a --resolver b`). A scalar given twice is a usage error.
-- Fields tagged `arg:"1"`, `arg:"2"` are positional in order; `arg:"rest"` (a slice) takes the remainder. Flags may come between arguments; `--` ends flags. A word starting with `-` followed by a digit is a value, not a flag.
-- An absent flag is absent: the schema's default applies, and a boolean with no default is false. Required means a JSON-required field without a default.
+- Each field is a flag `--name` (its JSON name), with `short:"c"` for `-c`; a short is one letter or digit (`-4`, `-6`), and `h` is the adapter's (`-h` is help). `--name=v` and `--name v` both work; `-c5` and `-c 5` both work; booleans combine (`-46`).
+- Booleans take no value; `--no-name` sets false. Slices repeat (`--resolver a --resolver b`); bare words and `--rest` values keep argv order. A scalar given twice is a usage error, and a positional already set by its flag is skipped.
+- Fields tagged `arg:"1"`, `arg:"2"` are positional in order; `arg:"rest"` (a slice) takes the remainder. Flags may come between arguments; `--` ends flags. A lone `-` is a value, and so is a dash and a digit (`-1`) unless the digit is a short flag.
+- An absent flag is absent: the schema's default applies (integers exact), and a boolean with no default is false. Required means a JSON-required field without a default; a slice without `omitempty` is required.
 - Order, as the SDK does it: argv becomes a JSON object, defaults are applied, the object is validated against the input schema, then decoded into `In`.
 - Usage and `--help` are generated from the definition; `man` prints `Description`.
 
@@ -82,7 +82,7 @@ The host chooses; the tool does not.
 | success | output, exit 0 | result |
 | argv fails parsing, the schema, or a format flag conflict | usage on stderr, exit 2 | input failing the schema: result with `isError: true` and the validation message (the SDK's typed handler does this before the tool runs) |
 | `tool.Fail` | message on stderr, exit 1 | `isError: true`, the message as text |
-| unexpected error or panic | `internal error` on stderr, exit 70 | `isError: true`, `internal error`; details in the host log only |
+| unexpected error or panic | CLI: `internal error:` and the error on stderr (the shell's user is the operator). rite: `internal error`, details in the host log only. Exit 70 | `isError: true`, `internal error`; details in the host log only |
 | `Tool.Timeout` passed | exit 124 | `isError: true`, "stopped after N s" |
 | interrupted (^C) | exit 130 | cancelled by the client; no result |
 | killed by the rite server (wall time, output limit, KILL) | exit 137, as rite.1 does today | none |
@@ -95,7 +95,7 @@ The base rite spec gains 124 and 70 in its exit code list.
 Every run gets a `Call`: the principal (rite.1's `Authenticate` result; `local` for stdio MCP and the CLI), the adapter, and the tool name. A host may set two hooks; both do nothing by default:
 
 - `Admit(ctx, Call) error` runs before the tool. An error refuses the run: exit 1 and the error's message, or `isError: true` in MCP. Quotas and payment checks go here.
-- `Record(ctx, Call, Outcome)` runs after, with the duration and outcome.
+- `Record(ctx, Call, Outcome)` runs after every run `Admit` saw, a refused one included, with the duration and outcome.
 
 Input that fails parsing or the schema never reaches `Admit` or `Record`.
 
@@ -110,7 +110,8 @@ Two hooks, `Admit` before a run and `Record` after, no-op by default. No cost cl
 
 - A client that wants schemas sends the capability `tool.schema` in `rite.hello`; only then does the server add `inputSchema`, `outputSchema`, and `eventSchema` to each command descriptor. Every client still gets `usage` and `flags`, projected from the schema, so 0.2 clients keep help and completion.
 - The server checks the `rite.hello` response against `maxMessageBytes` and drops schemas (keeping `usage` and `flags`) when they do not fit.
-- Formats are capabilities too: `tool.json`, `tool.jsonl`.
+- Formats are capabilities too: the server lists `tool.json` and `tool.jsonl` when it has tool commands, and `tool.schema` when the descriptors carry schemas.
+- A tool command is a `server.Command` with `Schemas`; `tool.AddRite` registers every tool of a registry that way. The client answers `--help` from the descriptor, so `usage` and `flags` include `--json` and `--jsonl`.
 - The protocol's source of truth changes first: `protocol/rite.1.schema.json`, `docs/protocol.md`, the traces, the generated TypeScript, then the server's copy.
 
 ## Testing
@@ -125,6 +126,9 @@ Two hooks, `Admit` before a run and `Record` after, no-op by default. No cost cl
 - Typed registration through a type-keeping registry, so the SDK's typed `AddTool` and the CLI validate against the same schema.
 - Go first; the TypeScript mirror waits.
 - `Admit` and `Record` as no-op hooks from the start; billing designs itself onto them later.
+- A tool that ignores its context still ends at its timeout: the adapter stops waiting, and the tool's later events are dropped.
+- Over rite an internal error's details go to the host log, as in MCP: the remote principal is not the operator.
+- Slices of booleans are refused rather than given an argv form (Codex offered either; refusing keeps the rules small).
 
 ## Phase plan
 

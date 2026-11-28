@@ -36,6 +36,7 @@ export function createRemote(options: RemoteOptions): RemoteClient {
     url: options.url,
     token: options.token,
     eager: options.connect === "eager",
+    capabilities: options.toolSchemas === true ? ["tool.schema"] : [],
     socket: options.socket ?? defaultSocket,
     clock,
     random: options.random ?? Math.random,

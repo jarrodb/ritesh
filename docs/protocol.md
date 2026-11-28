@@ -31,12 +31,24 @@ The first message is the `rite.hello` request. Until it succeeds the server acce
 
 Params: `protocol` (`"rite.1"`), `version` (client version), `token`, optional `session` (to resume), `tty` (`cols`, `rows`), `capabilities` (strings).
 
-Result: `session`, `resumed`, `commands` (descriptors: `name`, `summary`, `usage`, optional `flags`, `subcommands`), `limits` (`maxMessageBytes`, `maxProcs`, `maxOutputBytes`, `idleSeconds`), `capabilities`, optional `motd`.
+Result: `session`, `resumed`, `commands` (descriptors: `name`, `summary`, `usage`, optional `flags`, `subcommands`, `inputSchema`, `outputSchema`, `eventSchema`), `limits` (`maxMessageBytes`, `maxProcs`, `maxOutputBytes`, `idleSeconds`), `capabilities`, optional `motd`.
 
 - The token comes from a host callback, called on every connection attempt. The server never logs it.
 - A session id is 128 random bits, bound to the principal that authenticated it, valid for 10 minutes after a disconnect.
 - Resuming with another principal's session closes with 4001. A resume closes the previous connection for that session with 4040.
 - No process survives a disconnect. Resume restores the session's identity, not its processes.
+
+### Capabilities
+
+| Capability | Sent by | Meaning |
+|---|---|---|
+| `tool.schema` | client | Send the schemas of tool commands. |
+| `tool.schema` | server | The descriptors carry `inputSchema`, `outputSchema`, and `eventSchema` for each tool command. |
+| `tool.json`, `tool.jsonl` | server | Tool commands take `--json` (the result as one JSON document) and `--jsonl` (`{"event": ...}` lines, then `{"result": ...}`). |
+
+- A tool command is a command with schemas. Every client gets its `usage` and `flags`; only a client that sent `tool.schema` gets the schemas.
+- When the result with schemas would exceed `maxMessageBytes`, the server sends it without them and leaves `tool.schema` out of its capabilities.
+- Unknown capabilities are ignored.
 
 ## Requests
 
@@ -71,7 +83,8 @@ Result: `session`, `resumed`, `commands` (descriptors: `name`, `summary`, `usage
 - The client allocates pids: integers, increasing, unique for the connection, never reused. A duplicate pid fails `proc.start` with `EINVAL`. pids are scoped to the connection.
 - Every `proc.stdout` and `proc.stderr` for a pid comes before its `proc.exit`. Nothing for that pid follows `proc.exit`.
 - `data` is UTF-8 text. The server holds an incomplete code point until its remaining bytes arrive and replaces invalid bytes with U+FFFD.
-- `INT` asks the process to stop; the process decides its exit code (130 by convention). `KILL` ends it; the server sends `proc.exit` with 137. The client sends `KILL` when the local reader of a pipeline has exited and on dispose.
+- `INT` asks the process to stop; the process decides its exit code (130 by convention). `KILL` ends it; the server sends `proc.exit` with 137.
+- Exit codes by convention: 0 success, 1 failure, 2 usage, 70 internal error, 124 timed out, 130 interrupted, 137 killed. The client sends `KILL` when the local reader of a pipeline has exited and on dispose.
 - Output from the server is filtered by the client (`sgr` policy). The server cannot send raw terminal control.
 
 ## Errors

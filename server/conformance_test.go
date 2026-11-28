@@ -28,6 +28,7 @@ type world struct {
 		Summary string          `json:"summary"`
 		Usage   string          `json:"usage"`
 		Flags   map[string]Flag `json:"flags"`
+		Schemas *Schemas        `json:"schemas"`
 	} `json:"commands"`
 	Limits wireLimits `json:"limits"`
 }
@@ -96,6 +97,38 @@ var worldBehaviors = map[string]func(ctx context.Context, p *Proc) int{
 		<-ctx.Done()
 		return 130
 	},
+	"add": func(_ context.Context, p *Proc) int {
+		var words []string
+		format := ""
+		for _, a := range p.Args[1:] {
+			switch a {
+			case "--json", "--jsonl":
+				format = a
+			default:
+				words = append(words, a)
+			}
+		}
+		if len(words) != 2 {
+			_, _ = io.WriteString(p.Stderr, "usage: add [flags] <a> <b>\n")
+			return 2
+		}
+		a, aerr := strconv.ParseInt(words[0], 10, 64)
+		b, berr := strconv.ParseInt(words[1], 10, 64)
+		if aerr != nil || berr != nil {
+			_, _ = io.WriteString(p.Stderr, "usage: add [flags] <a> <b>\n")
+			return 2
+		}
+		sum := strconv.FormatInt(a+b, 10)
+		switch format {
+		case "--json":
+			_, _ = io.WriteString(p.Stdout, `{"sum":`+sum+"}\n")
+		case "--jsonl":
+			_, _ = io.WriteString(p.Stdout, `{"result":{"sum":`+sum+"}}\n")
+		default:
+			_, _ = io.WriteString(p.Stdout, sum+"\n")
+		}
+		return 0
+	},
 	"env": func(_ context.Context, p *Proc) int {
 		lines := make([]string, 0, len(p.Env))
 		for name, value := range p.Env {
@@ -137,7 +170,7 @@ func newWorld(t *testing.T, limits func(*Limits)) *harness {
 			if !ok {
 				t.Fatalf("world.json has command %q with no behavior in this test", c.Name)
 			}
-			s.Command(Command{Name: c.Name, Summary: c.Summary, Usage: c.Usage, Flags: c.Flags, Run: run})
+			s.Command(Command{Name: c.Name, Summary: c.Summary, Usage: c.Usage, Flags: c.Flags, Schemas: c.Schemas, Run: run})
 		}
 	})
 }

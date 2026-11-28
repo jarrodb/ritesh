@@ -423,8 +423,17 @@ export interface CommandInfo {
   manual?: string
   flags?: Record<string, FlagDef>
   subcommands?: Record<string, { summary: string; usage: string }>
+  /** A remote tool command's JSON Schemas, when the remote asked for them (`toolSchemas`). */
+  schemas?: ToolSchemas
   builtin: boolean
   remote: boolean
+}
+
+/** The JSON Schemas of a tool command: its input, its result, and each event. */
+export interface ToolSchemas {
+  input: Record<string, unknown>
+  output: Record<string, unknown>
+  event?: Record<string, unknown>
 }
 
 /** Supplies commands from outside the vfs tree (the remote client). */

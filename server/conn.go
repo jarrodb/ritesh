@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"runtime/debug"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -293,14 +294,7 @@ func (c *conn) handshake() bool {
 	c.releasePreAuth()
 	c.lastActive.Store(now.UnixNano())
 
-	c.reply(*req.ID, helloResult{
-		Session:      sess.id,
-		Resumed:      resumed,
-		Commands:     c.srv.commandInfos(),
-		Limits:       c.limits.wire(),
-		Capabilities: []string{},
-		MOTD:         c.srv.motd,
-	}, nil)
+	_ = c.send(c.helloReply(*req.ID, sess.id, resumed, slices.Contains(p.Capabilities, CapToolSchema)), nil)
 	c.log.Debug("rite session attached", slog.String("principal", principal.ID), slog.String("session", sess.id),
 		slog.Bool("resumed", resumed), slog.String("client", *p.Version))
 	if !resumed {
@@ -311,6 +305,35 @@ func (c *conn) handshake() bool {
 	c.armIdle(c.limits.IdleTimeout)
 	c.armPing()
 	return true
+}
+
+// helloReply encodes the rite.hello result. Schemas go only to a client that
+// asked for them, and only when the message still fits maxMessageBytes.
+func (c *conn) helloReply(id int64, session string, resumed, schemas bool) []byte {
+	build := func(schemas bool) []byte {
+		commands, tools := c.srv.commandInfos(schemas)
+		caps := []string{}
+		if tools {
+			if schemas {
+				caps = append(caps, CapToolSchema)
+			}
+			caps = append(caps, CapToolJSON, CapToolJSONL)
+		}
+		return encodeResult(&id, helloResult{
+			Session:      session,
+			Resumed:      resumed,
+			Commands:     commands,
+			Limits:       c.limits.wire(),
+			Capabilities: caps,
+			MOTD:         c.srv.motd,
+		})
+	}
+	msg := build(schemas)
+	if schemas && len(msg) > c.limits.MaxMessageBytes {
+		c.log.Warn("rite.hello without tool schemas: they exceed maxMessageBytes", slog.Int("bytes", len(msg)))
+		msg = build(false)
+	}
+	return msg
 }
 
 func (c *conn) releasePreAuth() {
