@@ -251,7 +251,7 @@ func TestMCPUnsuccessfulKeepsTheResult(t *testing.T) {
 func TestMCPUnsuccessfulSeparatesTheMessage(t *testing.T) {
 	r := NewRegistry()
 	tl := unsuccessfulTool("lost")
-	tl.Text.Result = func(w io.Writer, o probeOut, _ Render) error { _, err := io.WriteString(w, "stats"); return err }
+	tl.Text.Result = func(w io.Writer, _ probeOut, _ Render) error { _, err := io.WriteString(w, "stats"); return err }
 	MustRegister(r, tl)
 	res, err := mcpClient(t, r, nil).CallTool(t.Context(), &mcp.CallToolParams{Name: "loss", Arguments: map[string]any{"target": "h"}})
 	if err != nil || textOf(res) != "stats\nlost\n" {
