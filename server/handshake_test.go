@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -269,5 +270,78 @@ func TestTokenIsNeverLogged(t *testing.T) {
 	}
 	if strings.Contains(out, secret) {
 		t.Errorf("the token is in the logs:\n%s", out)
+	}
+}
+
+func TestHelloToolSchemas(t *testing.T) {
+	small := json.RawMessage(`{"type":"object"}`)
+	big := json.RawMessage(`{"type":"object","description":"` + strings.Repeat("x", 6000) + `"}`)
+	tests := []struct {
+		name    string
+		input   json.RawMessage
+		ask     bool
+		schemas bool
+		caps    []string
+	}{
+		{"not asked", small, false, false, []string{CapToolJSON, CapToolJSONL}},
+		{"asked", small, true, true, []string{CapToolSchema, CapToolJSON, CapToolJSONL}},
+		{"asked, too big for a message", big, true, false, []string{CapToolJSON, CapToolJSONL}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHarness(t, func(o *Options) { o.Limits.MaxMessageBytes = 4096 }, func(s *Server) {
+				s.Command(Command{Name: "plain", Summary: "p", Usage: "plain", Run: func(context.Context, *Proc) int { return 0 }})
+				s.Command(Command{
+					Name: "tool", Summary: "t", Usage: "tool [flags]",
+					Flags:   map[string]Flag{"json": {Long: "json"}},
+					Schemas: &Schemas{Input: tt.input, Output: small},
+					Run:     func(context.Context, *Proc) int { return 0 },
+				})
+			})
+			p := helloParamsFor(testToken, "")
+			if tt.ask {
+				p["capabilities"] = []string{"future.thing", CapToolSchema}
+			}
+			res := h.dial(nil).call("rite.hello", p)
+			var caps []string
+			for _, c := range res["capabilities"].([]any) {
+				caps = append(caps, c.(string))
+			}
+			if !slices.Equal(caps, tt.caps) {
+				t.Fatalf("capabilities %v, want %v", caps, tt.caps)
+			}
+			cmds := res["commands"].([]any)
+			plain, tool := cmds[0].(map[string]any), cmds[1].(map[string]any)
+			if _, has := plain["inputSchema"]; has {
+				t.Fatalf("plain command has a schema: %v", plain)
+			}
+			_, hasIn := tool["inputSchema"]
+			_, hasOut := tool["outputSchema"]
+			_, hasEv := tool["eventSchema"]
+			if hasIn != tt.schemas || hasOut != tt.schemas || hasEv {
+				t.Fatalf("tool descriptor: %v", tool)
+			}
+			if tool["usage"] != "tool [flags]" || tool["flags"] == nil {
+				t.Fatalf("usage and flags are kept: %v", tool)
+			}
+		})
+	}
+}
+
+func TestCommandRefusesBadSchemas(t *testing.T) {
+	for _, s := range []Schemas{
+		{Input: json.RawMessage(`[]`), Output: json.RawMessage(`{}`)},
+		{Input: json.RawMessage(`{`), Output: json.RawMessage(`{}`)},
+		{Input: json.RawMessage(`{}`)},
+		{Input: json.RawMessage(`{}`), Output: json.RawMessage(`{}`), Event: json.RawMessage(`"x"`)},
+	} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("Command accepted %s", s.Input)
+				}
+			}()
+			New(Options{Authenticate: testAuth}).Command(Command{Name: "x", Run: func(context.Context, *Proc) int { return 0 }, Schemas: &s})
+		}()
 	}
 }

@@ -44,6 +44,54 @@
       "summary": "print the environment",
       "usage": "env",
       "behavior": "prints the received env as NAME=value lines, sorted"
+    },
+    {
+      "name": "add",
+      "summary": "add two integers",
+      "usage": "add [flags] <a> <b>",
+      "flags": {
+        "json": {
+          "long": "json",
+          "type": "boolean",
+          "description": "print the result as JSON"
+        },
+        "jsonl": {
+          "long": "jsonl",
+          "type": "boolean",
+          "description": "print events and the result as JSON lines"
+        }
+      },
+      "schemas": {
+        "input": {
+          "type": "object",
+          "properties": {
+            "a": {
+              "type": "integer"
+            },
+            "b": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "a",
+            "b"
+          ],
+          "additionalProperties": false
+        },
+        "output": {
+          "type": "object",
+          "properties": {
+            "sum": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "sum"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "behavior": "a tool command: prints a+b; with --json prints {\"sum\":a+b}; with --jsonl prints {\"result\":{\"sum\":a+b}}; exit 2 on bad input"
     }
   ],
   "limits": {

@@ -337,6 +337,24 @@ export interface HelloResult {
         [k: string]: unknown
       }
     }
+    /**
+     * JSON Schema of the tool input; sent only to a client with the tool.schema capability
+     */
+    inputSchema?: {
+      [k: string]: unknown
+    }
+    /**
+     * JSON Schema of the tool result
+     */
+    outputSchema?: {
+      [k: string]: unknown
+    }
+    /**
+     * JSON Schema of each tool event
+     */
+    eventSchema?: {
+      [k: string]: unknown
+    }
     [k: string]: unknown
   }[]
   limits: {

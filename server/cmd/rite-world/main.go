@@ -34,6 +34,7 @@ type world struct {
 		Summary string                 `json:"summary"`
 		Usage   string                 `json:"usage"`
 		Flags   map[string]server.Flag `json:"flags"`
+		Schemas *server.Schemas        `json:"schemas"`
 	} `json:"commands"`
 	Limits struct {
 		MaxMessageBytes int `json:"maxMessageBytes"`
@@ -92,6 +93,38 @@ var behaviors = map[string]func(ctx context.Context, p *server.Proc) int{
 		<-ctx.Done()
 		return 130
 	},
+	"add": func(_ context.Context, p *server.Proc) int {
+		var words []string
+		format := ""
+		for _, a := range p.Args[1:] {
+			switch a {
+			case "--json", "--jsonl":
+				format = a
+			default:
+				words = append(words, a)
+			}
+		}
+		if len(words) != 2 {
+			_, _ = io.WriteString(p.Stderr, "usage: add [flags] <a> <b>\n")
+			return 2
+		}
+		a, aerr := strconv.ParseInt(words[0], 10, 64)
+		b, berr := strconv.ParseInt(words[1], 10, 64)
+		if aerr != nil || berr != nil {
+			_, _ = io.WriteString(p.Stderr, "usage: add [flags] <a> <b>\n")
+			return 2
+		}
+		sum := strconv.FormatInt(a+b, 10)
+		switch format {
+		case "--json":
+			_, _ = io.WriteString(p.Stdout, `{"sum":`+sum+"}\n")
+		case "--jsonl":
+			_, _ = io.WriteString(p.Stdout, `{"result":{"sum":`+sum+"}}\n")
+		default:
+			_, _ = io.WriteString(p.Stdout, sum+"\n")
+		}
+		return 0
+	},
 	"env": func(_ context.Context, p *server.Proc) int {
 		lines := make([]string, 0, len(p.Env))
 		for name, value := range p.Env {
@@ -140,7 +173,7 @@ func main() {
 		if !ok {
 			log.Fatalf("no behavior for %q", c.Name)
 		}
-		srv.Command(server.Command{Name: c.Name, Summary: c.Summary, Usage: c.Usage, Flags: c.Flags, Run: run})
+		srv.Command(server.Command{Name: c.Name, Summary: c.Summary, Usage: c.Usage, Flags: c.Flags, Schemas: c.Schemas, Run: run})
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

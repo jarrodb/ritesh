@@ -175,7 +175,8 @@ func (c *conn) complete(raw json.RawMessage) (any, *rpcError) {
 
 	var found []Candidate
 	if index == 0 {
-		for _, info := range c.srv.commandInfos() {
+		infos, _ := c.srv.commandInfos(false)
+		for _, info := range infos {
 			if strings.HasPrefix(info.Name, word) {
 				found = append(found, Candidate{Value: info.Name, Description: info.Summary})
 			}

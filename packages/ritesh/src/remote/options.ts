@@ -15,6 +15,8 @@ export interface RemoteOptions {
   connect?: "lazy" | "eager"
   /** Command names known before the first connection. */
   commands?: string[]
+  /** Ask the server for its tool commands' JSON Schemas (capability `tool.schema`). Default: false. */
+  toolSchemas?: boolean
   /** Opens the socket. Defaults to globalThis.WebSocket. */
   socket?: SocketFactory
   /** Time and timers. Defaults to Date.now and the global timers. */

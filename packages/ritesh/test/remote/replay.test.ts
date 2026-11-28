@@ -67,6 +67,7 @@ function begin(lines: TraceLine[]): Replay {
   const client = createRemote({
     url: "wss://test.invalid/rite", at: "/remote", token: () => token, env: envAllowlist(lines),
     socket: net.factory, clock, random: () => 0.5,
+    toolSchemas: (paramsOf(first.msg).capabilities as string[]).includes("tool.schema"),
   })
   return { client, net, clock, socket: undefined, requests: new Map(), procs: new Map(), connecting: undefined }
 }

@@ -19,6 +19,8 @@ export interface LinkConfig {
   token: () => string | Promise<string>
   /** Stay connected: reconnect after a retryable close, never disconnect when idle. */
   eager: boolean
+  /** Capabilities sent in rite.hello. */
+  capabilities: string[]
   socket: SocketFactory
   clock: Clock
   random: () => number
@@ -227,7 +229,7 @@ export class Link {
       token,
       ...(this.session !== undefined ? { session: this.session } : {}),
       tty: { cols: this.tty.cols, rows: this.tty.rows },
-      capabilities: [],
+      capabilities: [...this.cfg.capabilities],
     }
     this.helloId = this.nextId++
     this.transmit({ jsonrpc: "2.0", id: this.helloId, method: "rite.hello", params })

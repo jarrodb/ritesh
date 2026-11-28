@@ -50,6 +50,29 @@ describe("handshake", () => {
     expect(client.link.hello?.session).toBe("session-1")
   })
 
+  it("asks for tool schemas with toolSchemas, and keeps a complete set", async () => {
+    const { client, net } = rig({ toolSchemas: true })
+    const up = client.connect()
+    const socket = await net.next()
+    socket.open()
+    expect(paramsOf(await socket.take()).capabilities).toEqual(["tool.schema"])
+    const input = { type: "object", required: ["a"] }
+    const output = { type: "object" }
+    const hello = helloResult()
+    hello.commands = [
+      { name: "add", summary: "", usage: "add", inputSchema: input, outputSchema: output },
+      { name: "half", summary: "", usage: "half", inputSchema: input },
+      { name: "bad", summary: "", usage: "bad", inputSchema: input, outputSchema: output, eventSchema: "x" },
+    ]
+    hello.capabilities = ["tool.schema", "tool.json", "tool.jsonl", 7]
+    socket.receive(result(1, hello))
+    await up
+    expect(client.link.hello?.capabilities).toEqual(["tool.schema", "tool.json", "tool.jsonl"])
+    expect(client.commands.info("add")?.schemas).toEqual({ input, output })
+    expect(client.commands.info("half")?.schemas).toBeUndefined()
+    expect(client.commands.info("bad")?.schemas).toBeUndefined()
+  })
+
   it("awaits an async token before opening the socket", async () => {
     let release: (token: string) => void = () => undefined
     const { client, net } = rig({ token: () => new Promise<string>((resolve) => { release = resolve }) })

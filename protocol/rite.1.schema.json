@@ -561,13 +561,37 @@
                     "usage"
                   ]
                 }
+              },
+              "inputSchema": {
+                "type": "object",
+                "description": "JSON Schema of the tool input; sent only to a client with the tool.schema capability"
+              },
+              "outputSchema": {
+                "type": "object",
+                "description": "JSON Schema of the tool result"
+              },
+              "eventSchema": {
+                "type": "object",
+                "description": "JSON Schema of each tool event"
               }
             },
             "required": [
               "name",
               "summary",
               "usage"
-            ]
+            ],
+            "dependentRequired": {
+              "inputSchema": [
+                "outputSchema"
+              ],
+              "outputSchema": [
+                "inputSchema"
+              ],
+              "eventSchema": [
+                "inputSchema",
+                "outputSchema"
+              ]
+            }
           }
         },
         "limits": {

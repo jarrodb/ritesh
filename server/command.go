@@ -1,7 +1,9 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"slices"
 	"strings"
@@ -30,6 +32,48 @@ type Command struct {
 	// Complete returns candidates for argv[index], the word the client is
 	// completing. When it is nil the server completes the command's flags.
 	Complete func(ctx context.Context, argv []string, index int) []Candidate
+
+	// Schemas make the command a tool command: it takes --json and --jsonl,
+	// and its schemas go to clients that send the tool.schema capability.
+	// The tool package fills them.
+	Schemas *Schemas
+}
+
+// The capabilities of rite.hello that concern tool commands.
+const (
+	// CapToolSchema from a client asks for the schemas of tool commands; from
+	// the server it says the descriptors carry them.
+	CapToolSchema = "tool.schema"
+	// CapToolJSON and CapToolJSONL say tool commands take --json and --jsonl.
+	CapToolJSON  = "tool.json"
+	CapToolJSONL = "tool.jsonl"
+)
+
+// Schemas are the JSON Schemas of a tool command, each a JSON object.
+type Schemas struct {
+	Input, Output json.RawMessage
+	// Event is nil for a tool without events.
+	Event json.RawMessage
+}
+
+// compact checks that each schema is a JSON object and compacts it.
+func (s *Schemas) compact() (*Schemas, bool) {
+	out := &Schemas{}
+	for _, f := range []struct {
+		in       json.RawMessage
+		out      *json.RawMessage
+		optional bool
+	}{{s.Input, &out.Input, false}, {s.Output, &out.Output, false}, {s.Event, &out.Event, true}} {
+		if f.in == nil && f.optional {
+			continue
+		}
+		var b bytes.Buffer
+		if err := json.Compact(&b, f.in); err != nil || b.Len() == 0 || b.Bytes()[0] != '{' {
+			return nil, false
+		}
+		*f.out = b.Bytes()
+	}
+	return out, true
 }
 
 // FlagType is the kind of value a flag takes.
@@ -131,10 +175,18 @@ type commandInfo struct {
 	Usage       string                `json:"usage"`
 	Flags       map[string]Flag       `json:"flags,omitempty"`
 	Subcommands map[string]Subcommand `json:"subcommands,omitempty"`
+	Input       json.RawMessage       `json:"inputSchema,omitempty"`
+	Output      json.RawMessage       `json:"outputSchema,omitempty"`
+	Event       json.RawMessage       `json:"eventSchema,omitempty"`
 }
 
-func (c *Command) info() commandInfo {
-	return commandInfo{Name: c.Name, Summary: c.Summary, Usage: c.Usage, Flags: c.Flags, Subcommands: c.Subcommands}
+// info is c as rite.hello reports it, with its schemas when schemas is set.
+func (c *Command) info(schemas bool) commandInfo {
+	i := commandInfo{Name: c.Name, Summary: c.Summary, Usage: c.Usage, Flags: c.Flags, Subcommands: c.Subcommands}
+	if schemas && c.Schemas != nil {
+		i.Input, i.Output, i.Event = c.Schemas.Input, c.Schemas.Output, c.Schemas.Event
+	}
+	return i
 }
 
 // completeFlags offers the flags of c that word could become: each flag once,
