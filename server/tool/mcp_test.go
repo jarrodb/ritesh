@@ -233,3 +233,28 @@ func TestMCPProgressRisesUnderConcurrentEmits(t *testing.T) {
 		t.Fatalf("saw %d notifications", len(seen))
 	}
 }
+
+func TestMCPUnsuccessfulKeepsTheResult(t *testing.T) {
+	r := NewRegistry()
+	MustRegister(r, unsuccessfulTool("100% packet loss"))
+	cs := mcpClient(t, r, nil)
+	res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "loss", Arguments: map[string]any{"target": "h"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(res.StructuredContent)
+	if !res.IsError || textOf(res) != "--- h statistics ---\n100% packet loss\n" || !strings.Contains(string(b), `"target":"h"`) {
+		t.Fatalf("error %v text %q structured %s", res.IsError, textOf(res), b)
+	}
+}
+
+func TestMCPUnsuccessfulSeparatesTheMessage(t *testing.T) {
+	r := NewRegistry()
+	tl := unsuccessfulTool("lost")
+	tl.Text.Result = func(w io.Writer, _ probeOut, _ Render) error { _, err := io.WriteString(w, "stats"); return err }
+	MustRegister(r, tl)
+	res, err := mcpClient(t, r, nil).CallTool(t.Context(), &mcp.CallToolParams{Name: "loss", Arguments: map[string]any{"target": "h"}})
+	if err != nil || textOf(res) != "stats\nlost\n" {
+		t.Fatalf("%q %v", textOf(res), err)
+	}
+}

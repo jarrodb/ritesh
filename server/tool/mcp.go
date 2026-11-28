@@ -142,6 +142,9 @@ func (e *typed[In, Out, Event]) addMCP(s *mcp.Server, r *Registry, o MCPOptions)
 		switch status {
 		case StatusOK:
 		case StatusFailed:
+			if _, ok := asUnsuccessful(err); ok {
+				break // the result goes out with isError set
+			}
 			record(status, err)
 			return nil, zero, err
 		case StatusTimeout:
@@ -161,6 +164,16 @@ func (e *typed[In, Out, Event]) addMCP(s *mcp.Server, r *Registry, o MCPOptions)
 		var text bytes.Buffer
 		if rerr := guard(func() error { return e.renderResult(&text, out, Render{}) }); rerr != nil {
 			return serverFault("the result failed to render", rerr)
+		}
+		if u, ok := asUnsuccessful(err); ok {
+			if u.msg != "" {
+				if text.Len() > 0 && !bytes.HasSuffix(text.Bytes(), []byte("\n")) {
+					text.WriteByte('\n')
+				}
+				text.WriteString(u.msg + "\n")
+			}
+			record(StatusFailed, err)
+			return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: text.String()}}}, out.(Out), nil
 		}
 		record(StatusOK, nil)
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text.String()}}}, out.(Out), nil

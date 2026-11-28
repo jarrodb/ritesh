@@ -653,3 +653,44 @@ func TestLargeOutputStreams(t *testing.T) {
 		t.Fatalf("writes %v", out.sizes)
 	}
 }
+
+func unsuccessfulTool(msg string) Tool[probeIn, probeOut, None] {
+	return Tool[probeIn, probeOut, None]{
+		Name: "loss", Summary: "a result that did not succeed",
+		Run: func(_ context.Context, _ Call, in probeIn, _ func(None)) (probeOut, error) {
+			return probeOut{Target: in.Target}, Unsuccessful("%s", msg)
+		},
+		Text: Text[probeOut, None]{Result: func(w io.Writer, o probeOut, _ Render) error {
+			_, err := fmt.Fprintf(w, "--- %s statistics ---\n", o.Target)
+			return err
+		}},
+	}
+}
+
+func TestUnsuccessful(t *testing.T) {
+	for _, tt := range []struct {
+		name, msg, flag, stdout, stderr string
+	}{
+		{"the result, then exit 1", "", "", "--- h statistics ---\n", ""},
+		{"with a message", "100% packet loss", "", "--- h statistics ---\n", "loss: 100% packet loss\n"},
+		{"as JSON", "", "--json", "{\n  \"target\": \"h\",", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := NewRegistry()
+			MustRegister(r, unsuccessfulTool(tt.msg))
+			var got []Status
+			r.Hooks.Record = func(_ context.Context, _ Call, o Outcome) { got = append(got, o.Status) }
+			words := []string{"loss", "h"}
+			if tt.flag != "" {
+				words = append(words, tt.flag)
+			}
+			res := cli(t, r, words...)
+			if res.code != ExitFailed || !strings.HasPrefix(res.stdout, tt.stdout) || res.stderr != tt.stderr {
+				t.Fatalf("%+v", res)
+			}
+			if len(got) != 1 || got[0] != StatusFailed {
+				t.Fatalf("recorded %v", got)
+			}
+		})
+	}
+}

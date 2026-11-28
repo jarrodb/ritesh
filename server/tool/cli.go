@@ -174,15 +174,13 @@ func (r *Registry) Run(ctx context.Context, c Call, words []string, o IO) int {
 		record(StatusInternal, renderErr)
 		return ExitInternal
 	}
+	unsuccessful, withResult := asUnsuccessful(err)
 	switch status {
 	case StatusOK:
-		if verr := guard(func() error { return e.validateOut(out) }); verr != nil {
-			verr = fmt.Errorf("the result does not match its schema: %w", verr)
-			internal(verr)
-			record(StatusInternal, verr)
-			return ExitInternal
-		}
 	case StatusFailed:
+		if withResult {
+			break // the result is written, then the run fails
+		}
 		_, _ = fmt.Fprintf(o.Stderr, "%s: %v\n", c.Tool, err)
 		record(status, err)
 		return ExitFailed
@@ -196,6 +194,12 @@ func (r *Registry) Run(ctx context.Context, c Call, words []string, o IO) int {
 	default:
 		internal(err)
 		record(status, err)
+		return ExitInternal
+	}
+	if verr := guard(func() error { return e.validateOut(out) }); verr != nil {
+		verr = fmt.Errorf("the result does not match its schema: %w", verr)
+		internal(verr)
+		record(StatusInternal, verr)
 		return ExitInternal
 	}
 
@@ -223,6 +227,13 @@ func (r *Registry) Run(ctx context.Context, c Call, words []string, o IO) int {
 		internal(werr)
 		record(StatusInternal, werr)
 		return ExitInternal
+	}
+	if withResult {
+		if unsuccessful.msg != "" {
+			_, _ = fmt.Fprintf(o.Stderr, "%s: %s\n", c.Tool, unsuccessful.msg)
+		}
+		record(StatusFailed, err)
+		return ExitFailed
 	}
 	record(StatusOK, nil)
 	return ExitOK
@@ -283,6 +294,11 @@ func runGuarded(ctx context.Context, e entry, c Call, in any, emit func(any), li
 		return nil, StatusTimeout, errToolTimeout
 	case err == nil:
 		return out, StatusOK, nil
+	}
+	if _, ok := asUnsuccessful(err); ok {
+		return out, StatusFailed, err
+	}
+	switch {
 	case IsFail(err):
 		return nil, StatusFailed, err
 	}
