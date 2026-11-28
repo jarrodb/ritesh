@@ -7,7 +7,7 @@ import { createParser } from "./parser/index.js"
 import { createVfs } from "./vfs/index.js"
 
 /** The rite version: RITE_VERSION, `rite --version`, and the parser's messages. */
-export const VERSION = "0.3.0"
+export const VERSION = "0.3.1"
 
 const DEFAULT_PROMPT = "%F{green}%n@%m%f %F{blue}%~%f %# "
 
