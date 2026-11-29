@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -344,4 +346,33 @@ func TestCommandRefusesBadSchemas(t *testing.T) {
 			New(Options{Authenticate: testAuth}).Command(Command{Name: "x", Run: func(context.Context, *Proc) int { return 0 }, Schemas: &s})
 		}()
 	}
+}
+
+type visitorKey struct{}
+
+// A middleware's request values reach Authenticate; the upgrade request
+// ending does not cancel the session.
+func TestAuthenticateSeesRequestValues(t *testing.T) {
+	seen := make(chan string, 1)
+	h := newHarness(t, func(o *Options) {
+		o.Authenticate = func(ctx context.Context, _ string) (Principal, error) {
+			v, _ := ctx.Value(visitorKey{}).(string)
+			seen <- v
+			return Principal{ID: "visitor:" + v}, nil
+		}
+	}, nil)
+	h.http.Close()
+	h.http = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.srv.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), visitorKey{}, "2001:db8::/64")))
+		h.handled <- struct{}{}
+	}))
+	t.Cleanup(h.http.Close)
+
+	c := h.dial(nil)
+	c.call("rite.hello", helloParamsFor("any", ""))
+	if got := <-seen; got != "2001:db8::/64" {
+		t.Fatalf("Authenticate saw %q", got)
+	}
+	// The session is up.
+	c.sync()
 }

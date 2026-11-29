@@ -26,9 +26,10 @@ const (
 
 // Options configures a Server.
 type Options struct {
-	// Authenticate turns the token of a rite.hello into a principal. An
-	// error closes the connection as unauthorized (4001), which the client
-	// does not retry. A context that ran out closes it as a server error
+	// Authenticate turns the token of a rite.hello into a principal. Its
+	// context carries the values of the upgrade request's context, so a
+	// middleware can pass what it knows of the client. An error closes the
+	// connection as unauthorized (4001), which the client does not retry. A context that ran out closes it as a server error
 	// (4500), which the client does. The server never logs the token.
 	// Without Authenticate every connection is refused.
 	Authenticate func(ctx context.Context, token string) (Principal, error)
@@ -235,7 +236,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	c := newConn(s, ws, addr)
+	c := newConn(r.Context(), s, ws, addr)
 	if !s.track(c) {
 		s.preAuth.release(addr)
 		_ = ws.Close(websocket.StatusGoingAway, "server closing")
