@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -210,27 +211,30 @@ func TestMCPProgressRisesUnderConcurrentEmits(t *testing.T) {
 		return probeOut{Target: in.Target}, nil
 	}
 	MustRegister(r, tl)
-	var mu sync.Mutex
-	var seen []float64
+	// Notifications are delivered apart from the call's result, so the last
+	// may arrive after CallTool returns.
+	got := make(chan float64, 20)
 	cs := mcpClient(t, r, &mcp.ClientOptions{ProgressNotificationHandler: func(_ context.Context, req *mcp.ProgressNotificationClientRequest) {
-		mu.Lock()
-		defer mu.Unlock()
-		seen = append(seen, req.Params.Progress)
+		got <- req.Params.Progress
 	}})
 	params := &mcp.CallToolParams{Name: "probe", Arguments: map[string]any{"target": "h"}}
 	params.SetProgressToken("p")
 	if _, err := cs.CallTool(t.Context(), params); err != nil {
 		t.Fatal(err)
 	}
-	mu.Lock()
-	defer mu.Unlock()
+	var seen []float64
+	for len(seen) < 20 {
+		select {
+		case p := <-got:
+			seen = append(seen, p)
+		case <-time.After(5 * time.Second):
+			t.Fatalf("saw %d of 20 notifications", len(seen))
+		}
+	}
 	for i := 1; i < len(seen); i++ {
 		if seen[i] <= seen[i-1] {
 			t.Fatalf("progress went %v then %v", seen[i-1], seen[i])
 		}
-	}
-	if len(seen) != 20 {
-		t.Fatalf("saw %d notifications", len(seen))
 	}
 }
 

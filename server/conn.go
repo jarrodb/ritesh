@@ -71,8 +71,10 @@ type conn struct {
 	down    bool
 }
 
-func newConn(s *Server, ws *websocket.Conn, addr string) *conn {
-	ctx, cancel := context.WithCancel(context.Background())
+// base is the upgrade request's context: its values reach Authenticate, its
+// cancellation does not: the connection ends on its own terms.
+func newConn(base context.Context, s *Server, ws *websocket.Conn, addr string) *conn {
+	ctx, cancel := context.WithCancel(context.WithoutCancel(base))
 	return &conn{
 		srv:        s,
 		ws:         ws,
