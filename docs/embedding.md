@@ -34,12 +34,31 @@ The bundle includes xterm.js; the page needs no other script.
 | `inodes` | `{ path: InodeSpec }`: directories, links, devices, commands, and actions |
 | `mounts` | `[{ path, provider }]`: a subtree served by your own `MountProvider` |
 | `commands` | `CommandDef[]` registered in `/bin` (see `commands.md`) |
+| `builtins` | `BuiltinDef[]`: commands that run on the session, like `cd`, so what they set stays (see below) |
 | `eggs` | easter eggs added to the shipped ones; `false` turns all off |
 | `remote` | one rite.1 server, from `riteshjs/remote` |
 | `sudo` | `false` (default), `true`, or `(password) => boolean` |
 | `history` | `"local"` (default, per host and user), `"memory"`, or `false` |
 | `theme`, `font` | xterm colors (`themes.brass`, `tide`, `dusk`, `paper`, or your own) and font; load web fonts before `createRite` |
 | `onAction` | called for an action inode; `preventDefault()` stops rite's default |
+
+## Builtins
+
+A command in `/bin` runs in a child process: what it sets is gone when it ends. A builtin runs on the session, so it can set variables, export them, and change the prompt:
+
+```ts
+builtins: [{
+  name: "use", summary: "switch environment", usage: "use <name>",
+  run: async (p, session) => {
+    const [name] = p.args
+    session.env.TARGET = name
+    session.exported.add("TARGET")
+    session.env.PROMPT = `%n@${name} %~ %# `
+  },
+}],
+```
+
+In a pipeline a builtin runs on a copy, as `cd` does, and nothing stays. A builtin cannot take the name of one of rite's own.
 
 ## Actions
 

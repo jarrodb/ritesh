@@ -2,7 +2,7 @@
 // session, which the executor keeps when the builtin finishes; in a pipeline
 // the stage's session is itself a copy, so nothing persists.
 import {
-  type BuiltinRun, type CommandDef, type Completer, EXIT, type Proc, RiteError, type Session,
+  type BuiltinDef, type BuiltinRun, type CommandDef, type Completer, EXIT, type Proc, RiteError, type Session,
 } from "../contracts.js"
 import { compareCodePoints } from "../vfs/path.js"
 import { clampStatus } from "./errors.js"
@@ -31,7 +31,7 @@ export interface BuiltinHost {
 
 const ALIAS_NAME = /^[\w.:+@%,!?^-]+$/u
 
-export function createBuiltins(host: BuiltinHost): Map<string, Builtin> {
+export function createBuiltins(host: BuiltinHost, extra: readonly BuiltinDef[] = []): Map<string, Builtin> {
   const cd: Builtin = {
     def: {
       name: "cd", summary: "change the working directory", usage: "cd [dir | -]", flags: {},
@@ -212,5 +212,10 @@ export function createBuiltins(host: BuiltinHost): Map<string, Builtin> {
     },
   }
 
-  return new Map([cd, exportVars, unset, alias, unalias, exit, history, source, rite].map((b) => [b.def.name, b]))
+  const all = new Map([cd, exportVars, unset, alias, unalias, exit, history, source, rite].map((b) => [b.def.name, b]))
+  for (const { run, ...def } of extra) {
+    if (all.has(def.name)) throw new Error(`rite: builtin ${def.name} is taken`)
+    all.set(def.name, { def, run })
+  }
+  return all
 }

@@ -39,6 +39,8 @@ type conn struct {
 
 	out        chan []byte
 	writerDone chan struct{}
+	// ready is set once the rite.hello result is queued: notifications may follow.
+	ready atomic.Bool
 
 	// closing is closed to ask the writer for a close handshake.
 	closing     chan struct{}
@@ -297,6 +299,7 @@ func (c *conn) handshake() bool {
 	c.lastActive.Store(now.UnixNano())
 
 	_ = c.send(c.helloReply(*req.ID, sess.id, resumed, slices.Contains(p.Capabilities, CapToolSchema)), nil)
+	c.ready.Store(true)
 	c.log.Debug("rite session attached", slog.String("principal", principal.ID), slog.String("session", sess.id),
 		slog.Bool("resumed", resumed), slog.String("client", *p.Version))
 	if !resumed {
