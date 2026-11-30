@@ -1,5 +1,5 @@
 import {
-  type ActionEvent, type CommandDef, type CommandInfo, type CommandSource, type EggDef, type Env, EXIT,
+  type ActionEvent, type BuiltinDef, type CommandDef, type CommandInfo, type CommandSource, type EggDef, type Env, EXIT,
   type Kernel, type Parser, type Resolution, type Session, type StdioStreams, type SudoPolicy, type Tty, type Vfs,
 } from "../contracts.js"
 import { compareCodePoints } from "../vfs/path.js"
@@ -44,6 +44,8 @@ export interface KernelOptions {
   history?: () => readonly string[]
   /** Called when a line given to exec ends with `exit`. */
   onExit?: (code: number) => void
+  /** The host's builtins, beside rite's own. */
+  builtins?: BuiltinDef[]
 }
 
 /** The Kernel contract, and what the contract does not have yet. */
@@ -95,7 +97,7 @@ export function createKernel(options: KernelOptions): RiteKernel {
     source: (p, into, text) => executor.source(p, into, text),
     // `cd` enters directories and activates actions.
     directories: (ctx) => pathCandidates(ctx.fs, ctx.cwd, ctx.prefix, ctx.signal, (type) => type === "dir" || type === "action"),
-  })
+  }, options.builtins)
 
   const resolve = (from: Session, env: Readonly<Env>) => (name: string): Resolution => {
     const body = from.aliases.get(name)

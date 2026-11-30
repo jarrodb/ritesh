@@ -67,6 +67,7 @@ export function createRiteOn(term: Term, options: Omit<HostOptions, "element">):
     }),
     history: () => ref.editor?.history() ?? [],
     onExit: () => { ended = true },
+    ...(options.builtins ? { builtins: options.builtins } : {}),
   })
   for (const def of binCommands) kernel.register(def)
   for (const { def, at } of hostCommands) kernel.register(def, at)
@@ -86,7 +87,8 @@ export function createRiteOn(term: Term, options: Omit<HostOptions, "element">):
     keyEggs: () => kernel.keyEggs(),
     onKeyEgg: (egg) => { void kernel.runEgg(egg) },
     highlight: {
-      isCommand: (name) => kernel.vfs.peek(`/bin/${name}`, "/") !== undefined || ["cd", "export", "unset", "alias", "unalias", "exit", "history", "source", "rite"].includes(name),
+      isCommand: (name) => kernel.vfs.peek(`/bin/${name}`, "/") !== undefined || ["cd", "export", "unset", "alias", "unalias", "exit", "history", "source", "rite"].includes(name)
+        || (options.builtins?.some((b) => b.name === name) ?? false),
       pathExists: (word) => kernel.vfs.peek(word, kernel.session.cwd) !== undefined,
     },
     onInterrupt: () => { kernel.interrupt() },

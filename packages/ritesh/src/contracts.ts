@@ -369,6 +369,11 @@ export interface Session {
 
 export type BuiltinRun = (p: Proc, session: Session) => Promise<number | void>
 
+/** A host's builtin: like `cd` and `export`, it runs on the session, so what it sets stays. It cannot take a name rite's own builtins have. */
+export interface BuiltinDef extends Omit<CommandDef, "run" | "subcommands"> {
+  run: BuiltinRun
+}
+
 // ---------------------------------------------------------------- commands
 
 export interface FlagDef {
@@ -546,6 +551,8 @@ export interface HostOptions {
   inodes?: Record<string, InodeSpec>
   mounts?: Array<{ path: string; provider: MountProvider }>
   commands?: CommandDef[]
+  /** Builtins of the host's own, which may change the session: set variables, the prompt. */
+  builtins?: BuiltinDef[]
   eggs?: EggDef[] | false
   remote?: RemoteHandle
   sudo?: SudoPolicy

@@ -392,3 +392,43 @@ describe(".riterc", () => {
     expect(sh.kernel.getenv("X")).toBe("1")
   })
 })
+
+describe("host builtins", () => {
+  const use = {
+    name: "use", summary: "switch place", usage: "use [name]",
+    run: async (p: { args: readonly string[]; out(s: string): Promise<void> }, session: { env: Record<string, string>; exported: Set<string> }) => {
+      const [name] = p.args
+      if (name === undefined) {
+        await p.out(`${session.env.PLACE ?? "none"}\n`)
+        return
+      }
+      session.env.PLACE = name
+      session.exported.add("PLACE")
+      session.env.PROMPT = `net@${name} %~ %# `
+    },
+  }
+
+  it("changes the session, and the change stays", async () => {
+    const sh = shell({ kernel: { builtins: [use] } })
+    expect(await sh.run("use dal5")).toEqual({ code: 0, stdout: "", stderr: "" })
+    expect((await sh.run("use")).stdout).toBe("dal5\n")
+    expect((await sh.run("env | grep '^PLACE='")).stdout).toBe("PLACE=dal5\n")
+    expect(sh.kernel.getenv("PROMPT")).toBe("net@dal5 %~ %# ")
+  })
+
+  it("keeps nothing in a pipeline", async () => {
+    const sh = shell({ kernel: { builtins: [use] } })
+    await sh.run("use dal5 | cat")
+    expect((await sh.run("use")).stdout).toBe("none\n")
+  })
+
+  it("is listed as a builtin", async () => {
+    const sh = shell({ kernel: { builtins: [use] } })
+    sh.kernel.register(command("kind", async (p) => { await p.out(`${p.sys.resolve(p.args[0] ?? "").kind}\n`) }))
+    expect((await sh.run("kind use")).stdout).toBe("builtin\n")
+  })
+
+  it("cannot take a name rite has", () => {
+    expect(() => shell({ kernel: { builtins: [{ ...use, name: "cd" }] } })).toThrow("builtin cd is taken")
+  })
+})
