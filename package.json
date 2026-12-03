@@ -9,10 +9,10 @@
     "node": ">=24.11.0"
   },
   "scripts": {
-    "build": "npm run build -w riteshjs",
-    "lint": "eslint . && tsc --noEmit -p tsconfig.json && npm run typecheck -w riteshjs",
-    "test": "npm test -w riteshjs",
-    "check:package": "npm run check:package -w riteshjs",
+    "build": "npm run build -w riteshjs && npm run build -w riteshjs-nvim",
+    "lint": "npm run gen -w riteshjs-nvim && eslint . && tsc --noEmit -p tsconfig.json && npm run typecheck -w riteshjs && npm run typecheck -w riteshjs-nvim",
+    "test": "npm test -w riteshjs && npm test -w riteshjs-nvim",
+    "check:package": "npm run check:package -w riteshjs && npm run check:package -w riteshjs-nvim",
     "changeset": "changeset",
     "sync:protocol": "node scripts/sync-protocol.mjs",
     "e2e": "playwright test",

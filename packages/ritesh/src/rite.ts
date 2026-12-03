@@ -1,5 +1,5 @@
 import { binCommands } from "./commands/index.js"
-import type { CommandDef, HostOptions, Rite, SavedHome, Term, Tty } from "./contracts.js"
+import { type CommandDef, type Gesture, type HostOptions, type Rite, RiteError, type SavedHome, type Term, type Tty } from "./contracts.js"
 import { createEditor } from "./editor/index.js"
 import { eggs as defaultEggs } from "./eggs/index.js"
 import { createKernel } from "./kernel/index.js"
@@ -23,7 +23,7 @@ export function createRiteOn(term: Term, options: Omit<HostOptions, "element">):
   const parser = createParser(VERSION)
   // The kernel opens an action's URL after the host's onAction, so the vfs is given no opener.
   // The saver starts once the saved home is restored; changes before that are the host's.
-  const persist: { saver?: Saver } = {}
+  const persist: { saver?: Saver; failed?: Error } = {}
   const vfs = createVfs({
     onChange: (path) => { if (path === home || path.startsWith(`${home}/`)) persist.saver?.changed() },
   })
@@ -38,6 +38,33 @@ export function createRiteOn(term: Term, options: Omit<HostOptions, "element">):
   }
   for (const m of options.mounts ?? []) vfs.mount(m.path, m.provider)
 
+  // Raw keys: while a command holds them, input goes to it and never reaches the editor.
+  let grab: { token: object; listener: (data: string) => void; off: () => void } | undefined
+  const editorInput = new Set<(data: string) => void>()
+  term.onInput((data) => {
+    if (grab) grab.listener(data)
+    else for (const listener of editorInput) listener(data)
+  })
+  const routed = new Proxy(term, {
+    get: (t, key) => {
+      if (key === "onInput") {
+        return (listener: (data: string) => void) => {
+          editorInput.add(listener)
+          return () => { editorInput.delete(listener) }
+        }
+      }
+      const v: unknown = Reflect.get(t, key, t)
+      return typeof v === "function" ? (v as (...a: unknown[]) => unknown).bind(t) : v
+    },
+  })
+  const release = (): void => {
+    if (!grab) return
+    grab.off()
+    grab = undefined
+  }
+  // A line read and raw keys never share the keyboard.
+  let reading = 0
+
   // The editor is created after the kernel; both refer to each other through this.
   const ref: { editor?: ReturnType<typeof createEditor> } = {}
   const tty: Tty = {
@@ -45,9 +72,24 @@ export function createRiteOn(term: Term, options: Omit<HostOptions, "element">):
     get rows() { return term.size.rows },
     read: async (o = {}) => {
       if (!ref.editor) return null
-      return o.echo === false ? ref.editor.readSecret(o.prompt ?? "") : ref.editor.readText(o.prompt)
+      if (grab) throw new RiteError("ENOTSUP", "tty", "raw keys are held")
+      reading++
+      try {
+        return await (o.echo === false ? ref.editor.readSecret(o.prompt ?? "") : ref.editor.readText(o.prompt))
+      } finally {
+        reading--
+      }
     },
     raw: (data) => term.write(data, "raw"),
+    keys: (listener, o = {}) => {
+      if (reading > 0) throw new RiteError("ENOTSUP", "tty", "a line is being read")
+      release()
+      const token = {}
+      const gesture = o.gesture
+      const off = gesture && term.onGesture ? term.onGesture((g: Gesture) => { gesture(g) }) : () => undefined
+      grab = { token, listener, off }
+      return () => { if (grab?.token === token) release() }
+    },
   }
   const out = term.writer("sgr")
   const err = term.writer("sgr")
@@ -84,7 +126,7 @@ export function createRiteOn(term: Term, options: Omit<HostOptions, "element">):
   }
 
   const editor = createEditor({
-    term, parser,
+    term: routed, parser,
     complete: (line, cursor, o) => kernel.complete(line, cursor, o),
     prompt: () => renderPrompt(kernel.getenv("PROMPT") ?? DEFAULT_PROMPT, kernel.session),
     history: options.history ?? "local",
@@ -145,7 +187,8 @@ export function createRiteOn(term: Term, options: Omit<HostOptions, "element">):
     let stored: unknown
     try {
       stored = await store.get(key)
-    } catch {
+    } catch (e) {
+      persist.failed = e instanceof Error ? e : new Error(String(e))
       await term.write("rite: this browser will not keep your files; changes last until you leave\n", "plain")
       return
     }
@@ -196,12 +239,16 @@ export function createRiteOn(term: Term, options: Omit<HostOptions, "element">):
     get size() { return term.size },
     onResize: (listener) => term.onResize(listener),
     setTheme: (theme) => { term.setTheme(theme) },
-    saved: () => ready.then(() => persist.saver?.saved()),
+    saved: () => ready.then(() => {
+      if (persist.failed) throw new Error(`not kept: ${persist.failed.message}`)
+      return persist.saver?.saved()
+    }),
     dispose: () => {
       if (state.disposed) return
       state.disposed = true
       offPagehide()
       persist.saver?.dispose()
+      release()
       unsubscribe?.()
       offResize()
       for (const run of hostRuns.splice(0)) run.resolve(1)

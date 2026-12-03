@@ -28,6 +28,17 @@ export const dusk = {
   brightBlack: "#8f86a0", brightRed: "#f094a0", brightGreen: "#b4d8b2", brightYellow: "#ead39c", brightBlue: "#a9bdf0", brightMagenta: "#cbbaee", brightCyan: "#9ad5d9", brightWhite: "#f4f0fa",
 } satisfies Theme
 
+/**
+ * Dark: Dracula (#282a36), as the jarrod.md owner runs it in Neovim. The dim
+ * gray is lightened from Dracula's comment color (#6272a4, 3:1) to read at 4.5:1.
+ */
+export const dracula = {
+  background: "#282a36", foreground: "#f8f8f2", cursor: "#f8f8f2", cursorAccent: "#282a36",
+  selectionBackground: "#3e4452",
+  black: "#21222c", red: "#ff5555", green: "#50fa7b", yellow: "#f1fa8c", blue: "#bd93f9", magenta: "#e48cc1", cyan: "#8be9fd", white: "#f8f8f2",
+  brightBlack: "#8390c0", brightRed: "#ff6e6e", brightGreen: "#69ff94", brightYellow: "#ffffa5", brightBlue: "#d6acff", brightMagenta: "#e48cc1", brightCyan: "#c69aff", brightWhite: "#ffffff",
+} satisfies Theme
+
 /** Light: warm paper, ink-dark text, a dark brass cursor (brass's light sibling). */
 export const paper = {
   background: "#f5eee3", foreground: "#33241d", cursor: "#8a5a00", cursorAccent: "#f5eee3",

@@ -38,7 +38,7 @@ async function session(store: PersistStore, lines: string[], o: { files?: Record
     h.type(`${line}\r`)
     await settle(h)
   }
-  await rite.saved()
+  await rite.saved().catch(() => undefined)
   rite.dispose()
   return h.screen().join("\n")
 }
@@ -145,6 +145,10 @@ describe("rite with persist", () => {
     const store: PersistStore = { get: () => Promise.reject(new Error("blocked")), set: () => Promise.reject(new Error("blocked")) }
     const screen = await session(store, ["echo hi > ~/f", "cat ~/f"])
     expect(screen).toContain("will not keep your files")
+    const h = headlessTerm(80, 24)
+    const rite = createRiteOn(h.term, { user: "guest", history: "memory", persist: { key: "k", store } })
+    await expect(rite.saved()).rejects.toThrow("not kept")
+    rite.dispose()
     expect(screen).toContain("hi")
   })
 

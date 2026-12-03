@@ -6,7 +6,7 @@
 // interrupted job's commands may still be running when exec has returned.
 // And a builtin works on a copy of the session, kept only when it finishes.
 import {
-  type EggDef, type EggResult, type Env, ERRNO_MESSAGES, EXIT, type List, type ParseOptions, type Parser,
+  type EggDef, type EggResult, type Env, ERRNO_MESSAGES, EXIT, type Gesture, type List, type ParseOptions, type Parser,
   type ParseResult, PASS, type Pipeline, type Proc, type Redirect, RiteError, type Session,
   type SimpleCommand, type StdioStreams, type SudoPolicy, type Sys, type Tty, type Vfs,
 } from "../contracts.js"
@@ -186,6 +186,7 @@ export function createExecutor(core: Core): Executor {
     const dead = (): boolean => frame.job.isAborted()
     const out = new Out(io.stdout, dead)
     const err = new Out(io.stderr, dead)
+    const keys: { release?: () => void } = {}
     const proc: Proc = {
       argv,
       flags: parsed.flags,
@@ -202,7 +203,7 @@ export function createExecutor(core: Core): Executor {
       uid: session.uid,
       fs: core.fs(session.uid),
       signal: stage.control.signal,
-      tty: io.stdout.sink.kind === "tty" ? core.tty() : null,
+      tty: io.stdout.sink.kind === "tty" ? procTty(core.tty(), io.stdin.kind === "tty", stage.control.signal, keys) : null,
       stdio: { stdin: io.stdin.kind, stdout: io.stdout.sink.kind, stderr: io.stderr.sink.kind },
       sys: makeSys(stage),
     }
@@ -212,6 +213,7 @@ export function createExecutor(core: Core): Executor {
       close: () => {
         out.close()
         err.close()
+        keys.release?.()
       },
     }
   }
@@ -310,8 +312,14 @@ export function createExecutor(core: Core): Executor {
       }
       case "blocked":
         return fail(`${name}: ${found.message}`, EXIT.NOT_EXECUTABLE)
-      case "none":
+      case "none": {
+        for (const egg of core.eggs) {
+          if (!("missing" in egg.trigger) || egg.trigger.missing !== name) continue
+          const result = await invoke(stage, label, makeProc(stage, argv, { ...RAW, args: argv.slice(1) }), egg.run)
+          if (result !== PASS) return result
+        }
         return fail(`command not found: ${name}`, EXIT.NOT_FOUND)
+      }
     }
   }
 
@@ -560,4 +568,48 @@ export function createExecutor(core: Core): Executor {
   }
 
   return { line, script, source, egg }
+}
+
+/** Modes a command may leave on: bracketed paste, colors, cursor shape and visibility. */
+export const MODES_RESET = "\x1b[?2004l\x1b[0m\x1b[0 q\x1b[?25h"
+/** And the alternate screen, for a command that ended still holding raw keys. */
+export const SCREEN_RESET = `${MODES_RESET}\x1b[?1049l`
+
+/**
+ * A process's view of the tty. Raw keys go only to a process whose stdin is
+ * the terminal; a grant the process still holds when it ends is released for
+ * it, and the screen is reset, since it never cleaned up.
+ */
+function procTty(base: Tty | null, stdinIsTty: boolean, signal: AbortSignal, keys: { release?: () => void }): Tty | null {
+  if (!base?.keys) return base
+  const grab = base.keys.bind(base)
+  return {
+    get cols() { return base.cols },
+    get rows() { return base.rows },
+    read: (o) => base.read(o),
+    raw: (data) => base.raw(data),
+    keys: (listener: (data: string) => void, o?: { gesture?: (g: Gesture) => void }) => {
+        if (!stdinIsTty) throw new RiteError("ENOTSUP", "tty", "raw keys need the terminal as stdin")
+        if (signal.aborted) throw new RiteError("ECANCELED", "tty")
+        const release = grab(listener, o)
+        let held = true
+        // Ended or interrupted while holding them: the prompt must get the keys back, on the main screen.
+        const revoke = (): void => {
+          if (!held) return
+          held = false
+          signal.removeEventListener("abort", revoke)
+          release()
+          void base.raw(SCREEN_RESET)
+        }
+        keys.release = revoke
+        signal.addEventListener("abort", revoke, { once: true })
+        return () => {
+          if (!held) return
+          held = false
+          signal.removeEventListener("abort", revoke)
+          release()
+          void base.raw(MODES_RESET)
+        }
+    },
+  }
 }
