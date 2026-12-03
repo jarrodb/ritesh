@@ -252,6 +252,8 @@
       hostname: "rite.sh",
       user: "guest",
       motd,
+      // A visitor's home is kept in this browser between visits.
+      persist: { key: "rite.sh:guest" },
       theme: Rite.themes[initial],
       font: { family: "'Martian Mono', ui-monospace, monospace", size: window.innerWidth < 640 ? 12 : 14 },
       // The browser network tools (no httping: this page names no endpoint) and jq.
@@ -264,6 +266,8 @@
         "/home/guest/code": { type: "action", action: { open: "https://github.com/jarrodb/ritesh" } },
       },
     })
+    // For the e2e tests: rite.saved() before a reload.
+    window.rite = rite
     applyTheme(initial)
     showSize(rite.size)
     rite.onResize(showSize)

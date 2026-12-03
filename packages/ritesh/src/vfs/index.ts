@@ -1,1 +1,1 @@
-export { createVfs, type VfsOptions } from "./vfs.js"
+export { createVfs, type LocalVfs, type Restored, type VfsOptions } from "./vfs.js"
