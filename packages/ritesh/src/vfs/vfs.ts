@@ -1,6 +1,7 @@
 import {
   type ActionResult, type ActionVia, type CallOptions, type Entry, type Errno, type Inode,
-  type InodeSpec, type InodeType, type MountProvider, RiteError, type Stat, type Vfs, type WriteOptions,
+  type InodeSpec, type InodeType, type MountProvider, RiteError, type SavedEntry, type SavedHome, type Stat,
+  type Vfs, type WriteOptions,
 } from "../contracts.js"
 import { checkAction, runAction } from "./action.js"
 import { Mount } from "./mount.js"
@@ -19,6 +20,29 @@ export interface VfsOptions {
   maxTotalBytes?: number
   /** Opens a URL for an `open` action. False means the browser refused, and the URL is printed instead. */
   open?: (url: string) => boolean
+  /** Called with the real path of each local inode a write, mkdir, or remove made, changed, or removed. */
+  onChange?: (path: string) => void
+}
+
+export interface Restored {
+  /** The saved base plus the host paths under home before the restore. */
+  base: string[]
+  /** The host paths under home before the restore. */
+  host: string[]
+  /** Directories the user removed, kept only for a mount or a host file added since: still removed when saved. */
+  held: string[]
+  /** Entries not applied, carried into later snapshots: on or under a mount point, or past a cap. */
+  pending: SavedEntry[]
+  /** How many of `pending` are files left out because they would pass a cap. */
+  skipped: number
+}
+
+/** The vfs rite builds, with the home persistence hooks. */
+export interface LocalVfs extends Vfs {
+  /** The local tree under home, mount points skipped, as saved entries. */
+  snapshotHome(home: string): SavedEntry[]
+  /** Lays a saved home over the host's: see docs/specs/2026-12-02-ritesh-persist-design.md. */
+  restoreHome(home: string, saved: SavedHome): Restored
 }
 
 const MAX_LINK_DEPTH = 16
@@ -29,11 +53,12 @@ type Located =
   | { kind: "missing"; parent: DirNode; name: string; path: string }
   | { kind: "mount"; mount: Mount; rel: string }
 
-export function createVfs(options: VfsOptions = {}): Vfs {
+export function createVfs(options: VfsOptions = {}): LocalVfs {
   const now = options.now ?? (() => Date.now())
   const maxFileBytes = options.maxFileBytes ?? MIB
   const maxTotalBytes = options.maxTotalBytes ?? 8 * MIB
   const open = options.open ?? (() => false)
+  const changed = (path: string): void => { options.onChange?.(path) }
 
   const root = newDir(ROOT_UID, now())
   const mounts = new Map<string, Mount>()
@@ -97,6 +122,15 @@ export function createVfs(options: VfsOptions = {}): Vfs {
     else if (node.type === "dir") node.children.forEach(release)
   }
 
+  /** Bytes a subtree holds against the total cap. */
+  const charged = (node: Node): number => {
+    if (node.type === "file") return node.charged
+    if (node.type !== "dir") return 0
+    let n = 0
+    for (const child of node.children.values()) n += charged(child)
+    return n
+  }
+
   const attach = (parent: DirNode, name: string, node: Node): void => {
     parent.children.set(name, node)
     parent.mtime = now()
@@ -118,7 +152,7 @@ export function createVfs(options: VfsOptions = {}): Vfs {
    * walk ran into, with the rest of the path, for the caller to handle.
    * `leaf` is the errno when the last component exists and is not a directory.
    */
-  const makeDirs = (parts: readonly string[], path: string, leaf: Errno): { mount: Mount; rel: string } | undefined => {
+  const makeDirs = (parts: readonly string[], path: string, leaf: Errno, own = false): { mount: Mount; rel: string } | undefined => {
     for (let i = 1; i <= parts.length; i++) {
       let loc: Located
       try {
@@ -129,10 +163,17 @@ export function createVfs(options: VfsOptions = {}): Vfs {
       if (loc.kind === "mount") {
         return { mount: loc.mount, rel: [...(loc.rel === "" ? [] : [loc.rel]), ...parts.slice(i)].join("/") }
       }
-      if (loc.kind === "missing") attach(loc.parent, loc.name, newDir(ownerIn(loc.parent), now()))
-      else if (loc.node.type !== "dir") throw new RiteError(i === parts.length ? leaf : "ENOTDIR", path)
+      if (loc.kind === "missing") {
+        attach(loc.parent, loc.name, made(newDir(ownerIn(loc.parent), now()), own))
+        if (own) changed(loc.path)
+      } else if (loc.node.type !== "dir") throw new RiteError(i === parts.length ? leaf : "ENOTDIR", path)
     }
     return undefined
+  }
+
+  const made = <T extends Node>(node: T, own: boolean): T => {
+    if (own) node.own = true
+    return node
   }
 
   /** The mount-table key for a path: the real path of its parent, plus its name. */
@@ -199,9 +240,10 @@ export function createVfs(options: VfsOptions = {}): Vfs {
       return
     }
     if (loc.kind === "missing") {
-      const file = newFile(ownerIn(loc.parent), now())
+      const file = made(newFile(ownerIn(loc.parent), now()), true)
       store(file, data, path)
       attach(loc.parent, loc.name, file)
+      changed(loc.path)
       return
     }
     const { node } = loc
@@ -212,6 +254,8 @@ export function createVfs(options: VfsOptions = {}): Vfs {
         let prior = ""
         if (o.mode === "append") prior = typeof node.content === "string" ? node.content : await produce(node.content, path)
         store(node, prior + data, path)
+        node.own = true
+        changed(loc.path)
         return
       }
       case "dev":
@@ -225,7 +269,7 @@ export function createVfs(options: VfsOptions = {}): Vfs {
   const mkdir = async (path: string, cwd: string, o?: CallOptions & { parents?: boolean }): Promise<void> => {
     begin(path, o)
     if (o?.parents) {
-      const hit = makeDirs(splitPath(path, cwd), path, "EEXIST")
+      const hit = makeDirs(splitPath(path, cwd), path, "EEXIST", true)
       if (hit) await hit.mount.mkdir(hit.rel, path, only(o), true)
       return
     }
@@ -235,7 +279,8 @@ export function createVfs(options: VfsOptions = {}): Vfs {
       return
     }
     if (loc.kind === "node") throw new RiteError("EEXIST", path)
-    attach(loc.parent, loc.name, newDir(ownerIn(loc.parent), now()))
+    attach(loc.parent, loc.name, made(newDir(ownerIn(loc.parent), now()), true))
+    changed(loc.path)
   }
 
   const remove = async (path: string, cwd: string, o?: CallOptions & { recursive?: boolean }): Promise<void> => {
@@ -254,6 +299,7 @@ export function createVfs(options: VfsOptions = {}): Vfs {
     release(loc.node)
     loc.parent.children.delete(loc.name)
     loc.parent.mtime = now()
+    changed(loc.path)
   }
 
   const activate = (path: string, cwd: string, via: ActionVia): Promise<ActionResult | null> =>
@@ -333,9 +379,134 @@ export function createVfs(options: VfsOptions = {}): Vfs {
     }
   }
 
+  /** The local inodes from `home` down, mount points and what is under them left out. */
+  const localTree = (home: string): Array<{ path: string; node: Node; parent: DirNode; name: string }> => {
+    const parts = splitPath(home, "/")
+    let dir: Node = root
+    let parent: DirNode = root
+    for (const [i, name] of parts.entries()) {
+      if (mounts.has(joinPath(parts.slice(0, i + 1))) || dir.type !== "dir") return []
+      const child = dir.children.get(name)
+      if (!child) return []
+      parent = dir
+      dir = child
+    }
+    const name = parts.at(-1)
+    if (name === undefined) return []
+    const out: Array<{ path: string; node: Node; parent: DirNode; name: string }> = []
+    const visit = (path: string, node: Node, parent: DirNode, name: string): void => {
+      if (mounts.has(path)) return
+      out.push({ path, node, parent, name })
+      if (node.type !== "dir") return
+      for (const child of [...node.children.keys()].sort(compareCodePoints)) {
+        const n = node.children.get(child)
+        if (n) visit(`${path}/${child}`, n, node, child)
+      }
+    }
+    visit(joinPath(parts), dir, parent, name)
+    return out
+  }
+
+  const snapshotHome = (home: string): SavedEntry[] => localTree(home).map(({ path, node }): SavedEntry => {
+    if (node.own) {
+      const meta = { mode: node.mode, uid: node.uid, mtime: node.mtime }
+      if (node.type === "dir") return { path, type: "dir", ...meta }
+      if (node.type === "link") return { path, type: "link", target: node.target, ...meta }
+      if (node.type === "file" && typeof node.content === "string") return { path, type: "file", content: node.content, ...meta }
+    }
+    return { path, type: "keep" }
+  })
+
+  const underMount = (parts: readonly string[]): boolean => {
+    for (let i = 1; i <= parts.length; i++) if (mounts.has(joinPath(parts.slice(0, i)))) return true
+    return false
+  }
+
+  const restoreHome = (home: string, saved: SavedHome): Restored => {
+    home = normalize(home, "/")
+    const inHome = (path: string): boolean => path === home || path.startsWith(`${home}/`)
+    const host = localTree(home)
+    const base = [...new Set([...saved.base.filter(inHome), ...host.map((h) => h.path)])].sort(compareCodePoints)
+    const keep = new Set(saved.entries.filter((e) => e.type === "keep").map((e) => e.path))
+    const known = new Set(saved.base)
+    const held = new Set<string>()
+    // Deepest first, so a directory is dropped only once nothing it holds is kept.
+    for (const h of [...host].reverse()) {
+      if (keep.has(h.path) || !known.has(h.path)) continue
+      if (h.node.type === "dir" && (h.node.children.size > 0 || hasMountUnder(h.path))) {
+        held.add(h.path)
+        continue
+      }
+      release(h.node)
+      h.parent.children.delete(h.name)
+    }
+
+    const pending: SavedEntry[] = []
+    let skipped = 0
+    const stamps: Array<[Node, number]> = []
+    // Only home, in canonical form: a key reused for another user, or a damaged
+    // record, must not write outside this one's.
+    const entries = saved.entries
+      .filter((e): e is Exclude<SavedEntry, { type: "keep" }> => e.type !== "keep")
+      .filter((e) => normalize(e.path, "/") === e.path && inHome(e.path))
+      .sort((a, b) => compareCodePoints(a.path, b.path))
+    for (const e of entries) {
+      const parts = splitPath(e.path, "/")
+      const name = parts.at(-1)
+      if (name === undefined) continue
+      if (underMount(parts)) {
+        pending.push(e)
+        continue
+      }
+      let dir = root
+      for (const part of parts.slice(0, -1)) {
+        let child = dir.children.get(part)
+        if (child?.type !== "dir") {
+          if (child) release(child)
+          child = made(newDir(ownerIn(dir), now()), true)
+          dir.children.set(part, child)
+        }
+        dir = child
+      }
+      const existing = dir.children.get(name)
+      if (existing?.type === "dir" && e.type === "dir") {
+        existing.mode = e.mode & 0o777
+        existing.uid = e.uid
+        existing.own = true
+        stamps.push([existing, e.mtime])
+        continue
+      }
+      if (existing?.type === "dir" && hasMountUnder(e.path)) {
+        pending.push(e)
+        continue
+      }
+      let node: Node
+      if (e.type === "dir") node = newDir(e.uid, e.mtime, e.mode & 0o777)
+      else if (e.type === "link") node = { type: "link", mode: 0o777, uid: e.uid, mtime: e.mtime, target: e.target }
+      else {
+        const size = byteLength(e.content)
+        const freed = existing ? charged(existing) : 0
+        if (size > maxFileBytes || used - freed + size > maxTotalBytes) {
+          skipped++
+          pending.push(e)
+          continue
+        }
+        node = { type: "file", mode: e.mode & 0o777, uid: e.uid, mtime: e.mtime, content: e.content, size, charged: size }
+        used += size
+      }
+      if (existing) release(existing)
+      node.own = true
+      dir.children.set(name, node)
+      stamps.push([node, e.mtime])
+    }
+    // Last, so creating children does not restamp their directories.
+    for (const [node, mtime] of stamps) node.mtime = mtime
+    return { base, host: host.map((h) => h.path), held: [...held], pending, skipped }
+  }
+
   return {
     stat, list, read, write, mkdir, remove, activate, peek, put, mount, unmount, access,
-    resolve: normalize,
+    resolve: normalize, snapshotHome, restoreHome,
   }
 }
 

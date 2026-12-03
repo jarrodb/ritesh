@@ -11,6 +11,8 @@ interface Base {
   mode: number
   uid: number
   mtime: number
+  /** Made or changed by a write or mkdir, not by the host's put: saved with the home. */
+  own?: boolean
 }
 
 export interface DirNode extends Base {

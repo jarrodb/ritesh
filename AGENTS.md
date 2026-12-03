@@ -18,7 +18,7 @@ flowchart LR
 ```
 
 - `packages/ritesh/src/contracts.ts`: every type that crosses modules. Modules import only it and their own files (see the import table in the design spec). Only `src/term` imports xterm.
-- `packages/ritesh/src/{term,editor,parser,kernel,vfs,commands,eggs,remote}`: one module each.
+- `packages/ritesh/src/{term,editor,parser,kernel,vfs,commands,eggs,remote,persist}`: one module each. `persist` stores the user's home (IndexedDB via idb-keyval); `rite.ts` wires it to the vfs's `onChange`, `snapshotHome`, and `restoreHome`.
 - `protocol/`: the rite.1 schema, conformance traces, and the test world. `npm run sync:protocol` copies the schema to `server/` and generates `src/remote/protocol.gen.ts`.
 - `server/`: Go module `github.com/jarrodb/ritesh/server`.
 - `docs/language/cases.jsonl`: language cases; parser and kernel tests read them.

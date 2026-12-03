@@ -39,6 +39,7 @@ The bundle includes xterm.js; the page needs no other script.
 | `remote` | one rite.1 server, from `riteshjs/remote` |
 | `sudo` | `false` (default), `true`, or `(password) => boolean` |
 | `history` | `"local"` (default, per host and user), `"memory"`, or `false` |
+| `persist` | `{ key, store? }`: keep the user's home across reloads (below) |
 | `theme`, `font` | xterm colors (`themes.brass`, `tide`, `dusk`, `paper`, or your own) and font; load web fonts before `createRite` |
 | `onAction` | called for an action inode; `preventDefault()` stops rite's default |
 
@@ -84,8 +85,19 @@ rite.focus(); rite.fit()                       // call fit() when the element re
 rite.size                                      // { cols, rows }
 const off = rite.onResize(({ cols, rows }) => {}) // after every fit or resize
 rite.setTheme(themes.paper)                    // switch colors at runtime
+await rite.saved()                             // every home change stored (with persist)
 rite.dispose()
 ```
+
+## A home that persists
+
+```ts
+createRite({ element, user: "guest", persist: { key: "example.com:guest" } })
+```
+
+What the user writes, makes, or removes in `/home/<user>` is saved to IndexedDB, one home per `key`, and laid over your `files` at the next start, before the motd and `.riterc`. Your files the user never touched follow your site, so an update reaches them; files they edited or removed stay that way; files you add later appear. `/tmp` and the rest of the tree reset on reload. The 1 MiB per file and 8 MiB caps hold.
+
+A change is stored a few milliseconds after it happens; `await rite.saved()` before a reload you start yourself. It rejects when storage refused the last save. If the browser blocks IndexedDB, rite prints one notice and runs memory only. `store` replaces IndexedDB with your own `{ get(key), set(key, value) }`. Two tabs on one key: the last save wins whole. Design: [docs/specs/2026-12-02-ritesh-persist-design.md](specs/2026-12-02-ritesh-persist-design.md).
 
 ## Themes
 

@@ -535,6 +535,33 @@ export interface Kernel {
 
 export type HistoryMode = "local" | "memory" | false
 
+/** One path in a saved home. `keep` is a host inode the user left alone. */
+export type SavedEntry =
+  | { path: string; type: "file"; content: string; mode: number; uid: number; mtime: number }
+  | { path: string; type: "dir"; mode: number; uid: number; mtime: number }
+  | { path: string; type: "link"; target: string; mode: number; uid: number; mtime: number }
+  | { path: string; type: "keep" }
+
+/** A snapshot of the user's home, as `persist` stores it. */
+export interface SavedHome {
+  version: 1
+  /** Every host path under home seen by any save so far. A base path missing from entries was removed. */
+  base: string[]
+  entries: SavedEntry[]
+}
+
+/** Where saved homes live. Defaults to IndexedDB. */
+export interface PersistStore {
+  get(key: string): Promise<unknown>
+  set(key: string, value: SavedHome): Promise<void>
+}
+
+export interface PersistOptions {
+  /** One saved home per key; per user is the usual choice. */
+  key: string
+  store?: PersistStore
+}
+
 /** Terminal colors: xterm's ITheme keys (strings, and extendedAnsi as a list). */
 export interface Theme {
   [key: string]: string | readonly string[] | undefined
@@ -557,6 +584,8 @@ export interface HostOptions {
   remote?: RemoteHandle
   sudo?: SudoPolicy
   history?: HistoryMode
+  /** Keep the user's home across reloads: what they write, make, and remove there. */
+  persist?: PersistOptions
   /** xterm ITheme keys; `themes` has brass, tide, dusk (dark) and paper (light) ready-made. */
   theme?: Theme
   /** The terminal's font. Load web fonts before createRite so the cell size is measured right. */
@@ -590,5 +619,10 @@ export interface Rite {
   onResize(listener: (size: TermSize) => void): () => void
   /** Replace the terminal's colors, such as `themes.paper`. */
   setTheme(theme: Theme): void
+  /**
+   * Resolves once every change to the home so far is stored, at once without
+   * `persist`. Rejects when the last save failed.
+   */
+  saved(): Promise<void>
   dispose(): void
 }

@@ -1,9 +1,10 @@
 import { binCommands } from "./commands/index.js"
-import type { CommandDef, HostOptions, Rite, Term, Tty } from "./contracts.js"
+import type { CommandDef, HostOptions, Rite, SavedHome, Term, Tty } from "./contracts.js"
 import { createEditor } from "./editor/index.js"
 import { eggs as defaultEggs } from "./eggs/index.js"
 import { createKernel } from "./kernel/index.js"
 import { createParser } from "./parser/index.js"
+import { compose, createSaver, idbStore, parseSaved, type Saver } from "./persist/index.js"
 import { createVfs } from "./vfs/index.js"
 
 /** The rite version: RITE_VERSION, `rite --version`, and the parser's messages. */
@@ -21,7 +22,11 @@ export function createRiteOn(term: Term, options: Omit<HostOptions, "element">):
   const home = `/home/${user}`
   const parser = createParser(VERSION)
   // The kernel opens an action's URL after the host's onAction, so the vfs is given no opener.
-  const vfs = createVfs()
+  // The saver starts once the saved home is restored; changes before that are the host's.
+  const persist: { saver?: Saver } = {}
+  const vfs = createVfs({
+    onChange: (path) => { if (path === home || path.startsWith(`${home}/`)) persist.saver?.changed() },
+  })
   defaultTree(vfs, hostname, user, home, options.motd)
   for (const [path, content] of Object.entries(options.files ?? {})) vfs.put(path, { type: "file", content })
   const hostCommands: Array<{ def: CommandDef; at: string }> = (options.commands ?? []).map((def) => ({ def, at: "/bin" }))
@@ -113,6 +118,7 @@ export function createRiteOn(term: Term, options: Omit<HostOptions, "element">):
   // A function, so the check is read again after each await.
   const isDisposed = (): boolean => state.disposed
   const loop = async (): Promise<void> => {
+    if (isDisposed()) return
     await kernel.init()
     for (;;) {
       if (isDisposed()) return
@@ -132,7 +138,42 @@ export function createRiteOn(term: Term, options: Omit<HostOptions, "element">):
     }
   }
 
+  const restore = async (): Promise<void> => {
+    if (!options.persist) return
+    const { key } = options.persist
+    const store = options.persist.store ?? idbStore()
+    let stored: unknown
+    try {
+      stored = await store.get(key)
+    } catch {
+      await term.write("rite: this browser will not keep your files; changes last until you leave\n", "plain")
+      return
+    }
+    if (isDisposed()) return
+    const saved = parseSaved(stored) ?? { version: 1, base: [], entries: [] }
+    const restored = vfs.restoreHome(home, saved)
+    const { skipped } = restored
+    if (skipped > 0) await term.write(`rite: ${String(skipped)} saved file${skipped === 1 ? "" : "s"} left out: no room\n`, "plain")
+    if (isDisposed()) return
+    const snapshot = (): SavedHome => compose(saved, restored, vfs.snapshotHome(home))
+    const saver = createSaver({
+      store, key, snapshot,
+      // Nothing to write until the home changes: a change elsewhere (/tmp) or none at all saves nothing.
+      baseline: snapshot(),
+      onError: () => { editor.notify("rite: could not save your files; trying again on the next change") },
+    })
+    persist.saver = saver
+    if (typeof window !== "undefined") {
+      const hide = (): void => { saver.flush() }
+      window.addEventListener("pagehide", hide)
+      offPagehide = () => { window.removeEventListener("pagehide", hide) }
+    }
+  }
+  let offPagehide = (): void => undefined
+
   const ready = (async () => {
+    await restore()
+    if (isDisposed()) return
     const motd = await vfs.read("/etc/motd", "/").catch(() => "")
     // Only the host's own motd keeps its colors; one a mount serves is
     // plain, so it cannot restyle or hide the prompt.
@@ -155,9 +196,12 @@ export function createRiteOn(term: Term, options: Omit<HostOptions, "element">):
     get size() { return term.size },
     onResize: (listener) => term.onResize(listener),
     setTheme: (theme) => { term.setTheme(theme) },
+    saved: () => ready.then(() => persist.saver?.saved()),
     dispose: () => {
       if (state.disposed) return
       state.disposed = true
+      offPagehide()
+      persist.saver?.dispose()
       unsubscribe?.()
       offResize()
       for (const run of hostRuns.splice(0)) run.resolve(1)
