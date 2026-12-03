@@ -2,7 +2,7 @@ import { FitAddon } from "@xterm/addon-fit"
 import { Unicode11Addon } from "@xterm/addon-unicode11"
 import { WebLinksAddon } from "@xterm/addon-web-links"
 import { Terminal } from "@xterm/xterm"
-import type { Term, Theme } from "../contracts.js"
+import type { Gesture, Term, Theme } from "../contracts.js"
 import { createTerm } from "./term.js"
 
 export interface BrowserTermOptions {
@@ -54,5 +54,41 @@ export function createBrowserTerm(element: HTMLElement, options: BrowserTermOpti
   fit.fit()
   const term = createTerm(xterm, new Unicode11Addon(), { fit: () => { fit.fit() } })
   if (options.theme) term.setTheme(options.theme)
-  return term
+  return Object.assign(term, {
+    onGesture: (listener: (g: Gesture) => void) => gestures(element, listener),
+  })
+}
+
+/** Shorter than this, in CSS pixels, a touch is a tap. */
+const SWIPE = 24
+
+export function gestureOf(dx: number, dy: number): Gesture {
+  if (Math.max(Math.abs(dx), Math.abs(dy)) < SWIPE) return "tap"
+  if (Math.abs(dx) > Math.abs(dy)) return dx > 0 ? "right" : "left"
+  return dy > 0 ? "down" : "up"
+}
+
+function gestures(el: HTMLElement, listener: (g: Gesture) => void): () => void {
+  let start: { x: number; y: number } | undefined
+  const down = (e: TouchEvent): void => {
+    const t = e.touches[0]
+    if (t) start = { x: t.clientX, y: t.clientY }
+  }
+  // The page does not scroll under a game.
+  const move = (e: TouchEvent): void => { e.preventDefault() }
+  const up = (e: TouchEvent): void => {
+    const t = e.changedTouches[0]
+    if (!start || !t) return
+    const g = gestureOf(t.clientX - start.x, t.clientY - start.y)
+    start = undefined
+    listener(g)
+  }
+  el.addEventListener("touchstart", down, { passive: true })
+  el.addEventListener("touchmove", move, { passive: false })
+  el.addEventListener("touchend", up)
+  return () => {
+    el.removeEventListener("touchstart", down)
+    el.removeEventListener("touchmove", move)
+    el.removeEventListener("touchend", up)
+  }
 }

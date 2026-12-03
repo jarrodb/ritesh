@@ -1,0 +1,26 @@
+import { expect, type Page, test } from "@playwright/test"
+
+const screen = (page: Page) => page.locator(".xterm-rows").innerText()
+
+test("nvim edits a shell file, :wq saves it, and the save survives a reload", async ({ page }) => {
+  test.setTimeout(120_000)
+  await page.setViewportSize({ width: 1100, height: 760 })
+  await page.goto("/nvim.html")
+  await expect.poll(() => screen(page)).toContain("guest@test")
+  expect(await page.evaluate(() => globalThis.crossOriginIsolated)).toBe(true)
+  await page.locator(".xterm-helper-textarea").focus()
+  await page.keyboard.type("nvim ~/hello.txt\n")
+  await expect.poll(() => screen(page), { timeout: 90_000 }).toContain("hello from the shell")
+  await page.keyboard.type("ggOsaved from nvim")
+  await page.keyboard.press("Escape")
+  await page.keyboard.type(":wq\n")
+  await expect.poll(() => screen(page)).toMatch(/% nvim ~\/hello\.txt\s+guest@test ~ %/)
+  await page.keyboard.type("cat ~/hello.txt\n")
+  await expect.poll(() => screen(page)).toContain("saved from nvim")
+  await page.evaluate(() => (window as unknown as { rite: { saved(): Promise<void> } }).rite.saved())
+  await page.reload()
+  await expect.poll(() => screen(page)).toContain("guest@test")
+  await page.locator(".xterm-helper-textarea").focus()
+  await page.keyboard.type("head -1 ~/hello.txt\n")
+  await expect.poll(() => screen(page)).toMatch(/^saved from nvim$/m)
+})

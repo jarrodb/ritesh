@@ -43,6 +43,8 @@ Arrows are call direction. Import rules:
 | `editor` | the input line | contracts (receives `Term` and kernel facade at construction) |
 | `commands`, `eggs` | `/bin` and the easter eggs | contracts |
 | `remote` | rite.1 client; exposes a `MountProvider` and a `CommandSource` | contracts |
+| `keys` | `splitKeys`, `keyName` for raw input | nothing |
+| `games` | `riteshjs/games`: snake, netris | contracts, define, keys |
 | `index` | `createRite`, wiring | all above except `remote` |
 
 `remote` is a separate entry (`riteshjs/remote`); core never imports it. Only `term` imports xterm.

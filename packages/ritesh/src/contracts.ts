@@ -267,7 +267,22 @@ export interface Tty {
   read(options?: { echo?: boolean; prompt?: string; signal?: AbortSignal }): Promise<string | null>
   /** Unfiltered output. Local commands only (clear, egg animations). */
   raw(data: string): Promise<void>
+  /**
+   * Raw input for full-screen commands: every key, paste, and IME commit goes
+   * to `listener` as xterm encodes it (VT sequences, possibly several keys per
+   * call), and ^C arrives as "\x03" rather than interrupting. Touch on the
+   * terminal goes to `gesture`. Only a process whose stdin is the terminal may
+   * take it, and not while it reads a line (ENOTSUP otherwise). Esc then Tab
+   * still moves focus off the terminal, and Shift+F3 is lost (it reads as a
+   * cursor report). Returns the release, which resets bracketed paste, colors,
+   * and the cursor; the process ending or being interrupted releases it too,
+   * and also leaves the alternate screen.
+   */
+  keys?(listener: (data: string) => void, o?: { gesture?: (g: Gesture) => void }): () => void
 }
+
+/** A touch on the terminal while a command holds raw keys. */
+export type Gesture = "tap" | "up" | "down" | "left" | "right"
 
 export type StdioKind = "tty" | "pipe" | "file" | "null"
 
@@ -459,6 +474,8 @@ export type EggTrigger =
   | { command: string; when?: (argv: readonly string[], session: SessionView) => boolean }
   | { input: RegExp }
   | { keys: string }
+  /** Runs where "command not found" would: a real command of that name always wins. */
+  | { missing: string }
 
 export interface EggDef {
   id: string
@@ -499,6 +516,8 @@ export interface Term {
   writer(policy: OutputPolicy): (chunk: string) => Promise<void>
   /** Key input, already decoded into strings, terminal replies discarded. Returns an unsubscribe. */
   onInput(listener: (data: string) => void): () => void
+  /** Touch swipes and taps on the terminal (browser only). Returns an unsubscribe. */
+  onGesture?(listener: (g: Gesture) => void): () => void
   onResize(listener: (size: TermSize) => void): () => void
   readonly size: TermSize
   /** Replace the terminal's colors (xterm ITheme keys). */

@@ -3,7 +3,7 @@ import globals from "globals"
 import tseslint from "typescript-eslint"
 
 export default tseslint.config(
-  { ignores: ["**/dist/**", "**/node_modules/**", "server/**", "site/**"] },
+  { ignores: ["**/dist/**", "**/node_modules/**", "server/**", "site/**", "packages/nvim/assets/nvim.js", "packages/nvim/src/files.gen.ts"] },
   js.configs.recommended,
   ...tseslint.configs.strictTypeChecked,
   {
@@ -18,4 +18,6 @@ export default tseslint.config(
     },
   },
   { files: ["**/*.js", "**/*.mjs"], ...tseslint.configs.disableTypeChecked },
+  // Neovim's worker and the isolation service worker run outside the page.
+  { files: ["packages/nvim/assets/*.js"], languageOptions: { globals: { ...globals.worker, ...globals.serviceworker } } },
 )

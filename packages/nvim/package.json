@@ -1,0 +1,43 @@
+{
+  "name": "riteshjs-nvim",
+  "version": "0.0.0",
+  "description": "Real Neovim (its official wasm build) as a command in a riteshjs shell",
+  "license": "MIT",
+  "author": "Jarrod Baumann",
+  "homepage": "https://github.com/jarrodb/ritesh",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jarrodb/ritesh.git",
+    "directory": "packages/nvim"
+  },
+  "bugs": "https://github.com/jarrodb/ritesh/issues",
+  "keywords": ["neovim", "nvim", "vim", "shell", "terminal", "browser", "riteshjs"],
+  "type": "module",
+  "sideEffects": false,
+  "files": ["dist", "assets", "LICENSE"],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./assets/*": "./assets/*",
+    "./package.json": "./package.json"
+  },
+  "engines": {
+    "node": ">=24.11.0"
+  },
+  "scripts": {
+    "gen": "node scripts/gen.mjs",
+    "build": "node scripts/gen.mjs && tsdown",
+    "typecheck": "node scripts/gen.mjs && tsc --noEmit -p tsconfig.json",
+    "pretest": "node scripts/gen.mjs",
+    "test": "vitest run",
+    "check:package": "publint --strict && attw --pack . --profile esm-only --exclude-entrypoints ./assets/* && node scripts/pack-smoke.mjs"
+  },
+  "peerDependencies": {
+    "riteshjs": ">=0.5.0"
+  },
+  "devDependencies": {
+    "msgpackr": "2.1.4"
+  }
+}

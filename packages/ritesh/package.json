@@ -47,6 +47,10 @@
       "types": "./dist/jq.d.ts",
       "default": "./dist/jq.js"
     },
+    "./games": {
+      "types": "./dist/games.d.ts",
+      "default": "./dist/games.js"
+    },
     "./jq-worker.js": "./dist/jq-worker.js",
     "./jq.wasm": "./dist/jq.wasm",
     "./rite.css": "./dist/rite.css",
@@ -85,7 +89,7 @@
     {
       "name": "IIFE bundle (with xterm)",
       "path": "dist/rite.bundle.min.js",
-      "limit": "150 kB",
+      "limit": "152 kB",
       "gzip": true
     },
     {
@@ -95,9 +99,10 @@
         "!dist/rite.bundle.min.js",
         "!dist/net.js",
         "!dist/jq.js",
-        "!dist/jq-worker.js"
+        "!dist/jq-worker.js",
+        "!dist/games.js"
       ],
-      "limit": "75 kB",
+      "limit": "77 kB",
       "gzip": true
     },
     {
@@ -110,6 +115,12 @@
       "name": "net add-on (with ipaddr.js)",
       "path": "dist/net.js",
       "limit": "12 kB",
+      "gzip": true
+    },
+    {
+      "name": "games add-on (snake, netris)",
+      "path": "dist/games.js",
+      "limit": "10 kB",
       "gzip": true
     },
     {
