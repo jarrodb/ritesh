@@ -8,7 +8,7 @@ import { compose, createSaver, idbStore, parseSaved, type Saver } from "./persis
 import { createVfs } from "./vfs/index.js"
 
 /** The rite version: RITE_VERSION, `rite --version`, and the parser's messages. */
-export const VERSION = "0.5.0"
+export const VERSION = "0.6.0"
 
 const DEFAULT_PROMPT = "%F{green}%n@%m%f %F{blue}%~%f %# "
 
