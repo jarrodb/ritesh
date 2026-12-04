@@ -180,7 +180,9 @@ func TestArgvSingleDash(t *testing.T) {
 		{"a dash and a digit is a value", []string{"-1"}, `"target":"-1"`, ""},
 		{"-- ends flags", []string{"--", "-count"}, `"target":"-count"`, ""},
 		{"no clusters", []string{"-46", "h"}, `"target":"-46"`, ""},
-		{"no short flags", []string{"-c", "5", "h"}, "", "unknown flag --c"},
+		{"a short flag alone", []string{"-4", "h"}, `"v4":true`, ""},
+		{"a short flag with its value", []string{"-c", "5", "h"}, `"count":5`, ""},
+		{"no unknown flags", []string{"-z", "h"}, "", "unknown flag --z"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
