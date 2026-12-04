@@ -29,6 +29,8 @@ func schemaRegistry(t *testing.T) *Registry {
 				"limit":  {Type: "integer", Minimum: &min0},
 				"active": {Type: "boolean"},
 				"tags":   {Type: "array", Items: &Schema{Type: "string"}},
+				"flags":  {Type: "array", Items: &Schema{Type: "boolean"}},
+				"mode":   {Type: "string", Default: json.RawMessage(`"fast"`)},
 			},
 			PropertyOrder: []string{"tenant", "thing"},
 			Required:      []string{"tenant", "thing"},
@@ -55,6 +57,7 @@ func TestSchemaToolCLI(t *testing.T) {
 		{"positionals only: absent flags stay absent", []string{"things.update", "acme", "t1"}, `"args":{"tenant":"acme","thing":"t1"}`, 0},
 		{"flags", []string{"things.update", "acme", "t1", "--name", "x", "--limit", "3", "--tags", "a", "--tags", "b", "--active"},
 			`"args":{"active":true,"limit":3,"name":"x","tags":["a","b"],"tenant":"acme","thing":"t1"}`, 0},
+		{"boolean array", []string{"things.update", "acme", "t1", "--flags", "true", "--flags", "false"}, `"flags":[true,false]`, 0},
 		{"missing positional", []string{"things.update", "acme"}, "", 2},
 		{"negative unsigned", []string{"things.update", "acme", "t1", "--limit", "-1"}, "", 2},
 	}
@@ -131,6 +134,7 @@ func TestRegisterSchemaRefuses(t *testing.T) {
 		{"not an object", SchemaTool{Name: "a", Run: run, Input: &Schema{Type: "string"}}},
 		{"nested object", SchemaTool{Name: "a", Run: run, Input: &Schema{Type: "object", Properties: map[string]*Schema{"x": {Type: "object"}}}}},
 		{"reserved name", SchemaTool{Name: "a", Run: run, Input: &Schema{Type: "object", Properties: map[string]*Schema{"json": {Type: "string"}}}}},
+		{"positional named twice", SchemaTool{Name: "a", Run: run, Input: &Schema{Type: "object", Properties: map[string]*Schema{"x": {Type: "string"}, "y": {Type: "string"}}}, Positional: []string{"x", "x", "y"}}},
 		{"unknown positional", SchemaTool{Name: "a", Run: run, Input: &Schema{Type: "object"}, Positional: []string{"x"}}},
 		{"no run", SchemaTool{Name: "a", Input: &Schema{Type: "object"}}},
 	} {
@@ -139,5 +143,49 @@ func TestRegisterSchemaRefuses(t *testing.T) {
 				t.Fatal("registered")
 			}
 		})
+	}
+}
+
+func TestSchemaToolMCPKeepsIntegersExactAndFillsNoDefault(t *testing.T) {
+	cs := mcpClient(t, schemaRegistry(t), nil)
+	res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "things.update",
+		Arguments: json.RawMessage(`{"tenant":"a","thing":"b","limit":9007199254740993}`)})
+	if err != nil || res.IsError {
+		t.Fatalf("%v %+v", err, res)
+	}
+	got := textOf(res)
+	if !strings.Contains(got, `"limit": 9007199254740993`) || strings.Contains(got, `"mode"`) {
+		t.Fatalf("text %s", got)
+	}
+}
+
+func TestSchemaToolFillsNoDefaultOnArgv(t *testing.T) {
+	var out bytes.Buffer
+	if code := CLI(t.Context(), schemaRegistry(t), []string{"things.update", "a", "b", "--json"}, IO{Stdout: &out, Stderr: io.Discard}); code != 0 {
+		t.Fatalf("code %d", code)
+	}
+	if strings.Contains(out.String(), "mode") {
+		t.Fatalf("a default was filled: %s", out.String())
+	}
+}
+
+func TestSchemaToolNilResult(t *testing.T) {
+	r := NewRegistry()
+	var rendered bool
+	if err := RegisterSchema(r, SchemaTool{
+		Name:  "nothing",
+		Input: &Schema{Type: "object"},
+		Run:   func(context.Context, Call, Args) (any, error) { return nil, nil },
+		Text: func(w io.Writer, out any, _ Render) error {
+			rendered = out == nil
+			_, err := io.WriteString(w, "none\n")
+			return err
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := mcpClient(t, r, nil).CallTool(t.Context(), &mcp.CallToolParams{Name: "nothing"})
+	if err != nil || res.IsError || textOf(res) != "none\n" || !rendered {
+		t.Fatalf("%v %+v rendered=%v", err, res, rendered)
 	}
 }

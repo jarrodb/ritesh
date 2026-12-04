@@ -45,24 +45,9 @@ func (r *Registry) Invoke(ctx context.Context, c Call, input json.RawMessage, em
 	if !ok {
 		return Result{}, fmt.Errorf("%s: %w", c.Tool, ErrUnknownTool)
 	}
-	args := map[string]any{}
-	if len(bytes.TrimSpace(input)) > 0 {
-		// Numbers stay exact until the field's type says what they are.
-		d := json.NewDecoder(bytes.NewReader(input))
-		d.UseNumber()
-		if err := d.Decode(&args); err != nil {
-			return Result{}, &InputError{Err: err}
-		}
-		if args == nil {
-			return Result{}, &InputError{Err: errors.New("input must be an object")}
-		}
-		flags := map[string]Flag{}
-		for _, f := range e.info().Flags {
-			flags[f.Name] = f
-		}
-		for k, v := range args {
-			args[k] = exactNumbers(v, flags[k])
-		}
+	args, err := decodeArgs(input, e.info())
+	if err != nil {
+		return Result{}, &InputError{Err: err}
 	}
 	in, err := e.prepare(args)
 	if err != nil {
@@ -120,4 +105,29 @@ func (r *Registry) Invoke(ctx context.Context, c Call, input json.RawMessage, em
 		return record(Result{Status: StatusInternal, Err: fmt.Errorf("the result does not match its schema: %w", verr)}), nil
 	}
 	return record(Result{Status: StatusOK, Out: out}), nil
+}
+
+// decodeArgs reads JSON arguments with exact numbers: each becomes int64,
+// uint64, or float64 by its field's type. Empty input is no arguments.
+func decodeArgs(input json.RawMessage, inf *Info) (map[string]any, error) {
+	args := map[string]any{}
+	if len(bytes.TrimSpace(input)) == 0 {
+		return args, nil
+	}
+	d := json.NewDecoder(bytes.NewReader(input))
+	d.UseNumber()
+	if err := d.Decode(&args); err != nil {
+		return nil, err
+	}
+	if args == nil {
+		return nil, errors.New("input must be an object")
+	}
+	flags := map[string]Flag{}
+	for _, f := range inf.Flags {
+		flags[f.Name] = f
+	}
+	for k, v := range args {
+		args[k] = exactNumbers(v, flags[k])
+	}
+	return args, nil
 }

@@ -143,13 +143,16 @@ func checkTool(name string, hasRun bool) error {
 }
 
 // register adds a tool whose input schema and flags are known. out, when set,
-// is the output schema in place of the one generated from Out. boolFalse
-// gives an absent boolean the value false.
-func register[In, Out, Event any](r *Registry, t Tool[In, Out, Event], in *Schema, flags []Flag, out *Schema, boolFalse bool) error {
+// is the output schema in place of the one generated from Out. fill makes
+// argv's defaults (false for an absent boolean, a property's default) fill
+// absent fields; a SchemaTool passes false and keeps them absent.
+func register[In, Out, Event any](r *Registry, t Tool[In, Out, Event], in *Schema, flags []Flag, out *Schema, fill bool) error {
 	if t.Schema != nil {
 		t.Schema(in)
 	}
-	argvDefaults(in, flags, boolFalse)
+	if fill {
+		argvDefaults(in, flags)
+	}
 	for i := range flags {
 		p := in.Properties[flags[i].Name]
 		flags[i].Help = p.Description
@@ -177,7 +180,7 @@ func register[In, Out, Event any](r *Registry, t Tool[In, Out, Event], in *Schem
 			return fmt.Errorf("tool %s: event schema: %w", t.Name, err)
 		}
 	}
-	e := &typed[In, Out, Event]{t: t, inR: inR, outR: outR, inf: &Info{
+	e := &typed[In, Out, Event]{t: t, inR: inR, outR: outR, schema: !fill, inf: &Info{
 		Name:        t.Name,
 		Summary:     t.Summary,
 		Description: t.Description,
@@ -209,14 +212,13 @@ func MustRegister[In, Out, Event any](r *Registry, t Tool[In, Out, Event]) {
 	}
 }
 
-// argvDefaults: on argv an absent boolean is false, so with boolFalse a
-// boolean defaults to false. A field with a default is never required: the
-// default fills it. A slice is required when its field is (no omitempty, no
-// default).
-func argvDefaults(in *Schema, flags []Flag, boolFalse bool) {
+// argvDefaults: on argv an absent boolean is false, so a boolean defaults to
+// false. A field with a default is never required: the default fills it. A
+// slice is required when its field is (no omitempty, no default).
+func argvDefaults(in *Schema, flags []Flag) {
 	for _, f := range flags {
 		p := in.Properties[f.Name]
-		if boolFalse && f.Type == "boolean" && !f.Repeat && p.Default == nil {
+		if f.Type == "boolean" && !f.Repeat && p.Default == nil {
 			p.Default = json.RawMessage("false")
 		}
 		if p.Default != nil {
@@ -372,13 +374,16 @@ type typed[In, Out, Event any] struct {
 	inR  *jsonschema.Resolved
 	outR *jsonschema.Resolved
 	inf  *Info
+	// schema marks a SchemaTool: its In is Args, taken as given, with no
+	// defaults filled.
+	schema bool
 }
 
 func (e *typed[In, Out, Event]) info() *Info { return e.inf }
 
 // run runs the tool on input prepare made.
 func (e *typed[In, Out, Event]) run(ctx context.Context, c Call, in any, emit func(any)) (any, error) {
-	return e.t.Run(ctx, c, in.(In), func(ev Event) { emit(ev) })
+	return e.t.Run(ctx, c, asOut[In](in), func(ev Event) { emit(ev) })
 }
 
 func (e *typed[In, Out, Event]) renderEvent(w io.Writer, ev any, o Render) (err error) {
@@ -386,7 +391,7 @@ func (e *typed[In, Out, Event]) renderEvent(w io.Writer, ev any, o Render) (err 
 		return nil
 	}
 	defer recoverInto(&err)
-	return e.t.Text.Event(w, ev.(Event), o)
+	return e.t.Text.Event(w, asOut[Event](ev), o)
 }
 
 func (e *typed[In, Out, Event]) renderResult(w io.Writer, out any, o Render) (err error) {
@@ -399,7 +404,7 @@ func (e *typed[In, Out, Event]) renderResult(w io.Writer, out any, o Render) (er
 		_, err = fmt.Fprintf(w, "%s\n", b)
 		return err
 	}
-	return e.t.Text.Result(w, out.(Out), o)
+	return e.t.Text.Result(w, asOut[Out](out), o)
 }
 
 // validateOut checks a result against the tool's own output schema.
@@ -464,6 +469,12 @@ func exactNumbers(v any, f Flag) any {
 // int64 and uint64 exactly. Then it decodes them into In, which catches what
 // the schema cannot (a float32 out of range).
 func (e *typed[In, Out, Event]) prepare(args map[string]any) (any, error) {
+	if e.schema {
+		if err := e.inR.Validate(args); err != nil {
+			return nil, err
+		}
+		return Args(args), nil
+	}
 	if err := applyDefaults(args, e.inf); err != nil {
 		return nil, err
 	}
@@ -479,4 +490,14 @@ func (e *typed[In, Out, Event]) prepare(args map[string]any) (any, error) {
 		return nil, err
 	}
 	return in, nil
+}
+
+// asOut is v as a T, and T's zero value for a nil v, which a type assertion
+// to an interface type would refuse.
+func asOut[T any](v any) T {
+	if v == nil {
+		var zero T
+		return zero
+	}
+	return v.(T)
 }

@@ -12,8 +12,9 @@ import (
 
 // Args is the input of a SchemaTool: the arguments as the caller gave them.
 // An absent field stays absent, so a host can tell "not given" from a zero
-// value; a boolean flag not given is absent, not false. Numbers decode as
-// json.Number.
+// value: a boolean flag not given is absent, not false, and a property's
+// default is never filled in. Integers are exact (int64 or uint64); numbers
+// are float64.
 type Args map[string]any
 
 // UnmarshalJSON keeps numbers exact.
@@ -89,6 +90,11 @@ func RegisterSchema(r *Registry, s SchemaTool) error {
 // flagsOfSchema is flagsOf for a schema: the same rules, read from the
 // properties.
 func flagsOfSchema(in *Schema, positional []string) ([]Flag, error) {
+	for i, name := range positional {
+		if slices.Contains(positional[:i], name) {
+			return nil, fmt.Errorf("positional %q is named twice", name)
+		}
+	}
 	names := slices.Clone(in.PropertyOrder)
 	var rest []string
 	for n := range in.Properties {
@@ -117,10 +123,10 @@ func flagsOfSchema(in *Schema, positional []string) ([]Flag, error) {
 				return nil, fmt.Errorf("property %q: an array needs items", name)
 			}
 			switch p.Items.Type {
-			case "string", "integer", "number":
+			case "boolean", "string", "integer", "number":
 				f.Type, f.Repeat = p.Items.Type, true
 			default:
-				return nil, fmt.Errorf("property %q: argv takes arrays of strings, integers, and numbers", name)
+				return nil, fmt.Errorf("property %q: argv takes arrays of booleans, strings, integers, and numbers", name)
 			}
 		default:
 			return nil, fmt.Errorf("property %q: argv takes boolean, string, integer, and number properties and arrays of those, not %q", name, p.Type)
