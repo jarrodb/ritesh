@@ -51,6 +51,10 @@ type Tool[In, Out, Event any] struct {
 	// Schema adjusts the generated input schema: defaults, enums, ranges.
 	// A jsonschema tag carries a description only.
 	Schema func(in *Schema)
+	// SingleDash takes flags as long names after one dash or two
+	// (-connect host:443, --connect host:443), as openssl, find, and Go's
+	// flag package do: there are no short flags and no clusters.
+	SingleDash bool
 
 	// Run does the work. emit reports progress; the returned Out is the
 	// whole answer, and nothing exists only in events.

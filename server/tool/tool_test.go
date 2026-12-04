@@ -160,6 +160,44 @@ func TestArgv(t *testing.T) {
 	}
 }
 
+func TestArgvSingleDash(t *testing.T) {
+	r := NewRegistry()
+	p := probeTool(nil)
+	p.SingleDash = true
+	if err := Register(r, p); err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name  string
+		words []string
+		want  string
+		err   string
+	}{
+		{"-name value", []string{"-count", "5", "h"}, `"count":5`, ""},
+		{"-name=value", []string{"-count=5", "h"}, `"count":5`, ""},
+		{"--name still works", []string{"--count", "5", "h"}, `"count":5`, ""},
+		{"a boolean", []string{"-verbose", "h"}, `"verbose":true`, ""},
+		{"a dash and a digit is a value", []string{"-1"}, `"target":"-1"`, ""},
+		{"-- ends flags", []string{"--", "-count"}, `"target":"-count"`, ""},
+		{"no clusters", []string{"-46", "h"}, `"target":"-46"`, ""},
+		{"no short flags", []string{"-c", "5", "h"}, "", "unknown flag --c"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := cli(t, r, append([]string{"probe", "-json"}, tt.words...)...)
+			if tt.want == "" {
+				if got.code != ExitUsage || !strings.Contains(got.stderr, tt.err) {
+					t.Fatalf("want exit 2 with %q, got %+v", tt.err, got)
+				}
+				return
+			}
+			if got.code != ExitOK || !strings.Contains(sortedJSON(t, got.stdout), strings.Trim(tt.want, "{}")) {
+				t.Fatalf("got %+v, want %s", got, tt.want)
+			}
+		})
+	}
+}
+
 // sortedJSON re-encodes a result in the field order of probeOut.
 func sortedJSON(t *testing.T, s string) string {
 	t.Helper()
