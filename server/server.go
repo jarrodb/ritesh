@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"sync"
 
 	"github.com/coder/websocket"
@@ -170,10 +171,11 @@ func (s *Server) lookupLocked(name string) *Command {
 }
 
 // lookup returns the command named name that p may see, or nil.
+// Visible runs outside the lock, so it may call back into the server.
 func (s *Server) lookup(name string, p Principal) *Command {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
 	c := s.lookupLocked(name)
+	s.mu.RUnlock()
 	if c == nil || !c.visibleTo(p) {
 		return nil
 	}
@@ -185,9 +187,10 @@ func (s *Server) lookup(name string, p Principal) *Command {
 // commands p may see are listed.
 func (s *Server) commandInfos(schemas bool, p Principal) (infos []commandInfo, tools bool) {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-	infos = make([]commandInfo, 0, len(s.commands))
-	for _, c := range s.commands {
+	commands := slices.Clone(s.commands)
+	s.mu.RUnlock()
+	infos = make([]commandInfo, 0, len(commands))
+	for _, c := range commands {
 		if !c.visibleTo(p) {
 			continue
 		}

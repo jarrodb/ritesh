@@ -294,8 +294,11 @@ func TestRiteHidesToolsAPrincipalMayNotSee(t *testing.T) {
 		visible bool
 	}{{"visible", true}, {"hidden", false}} {
 		t.Run(tt.name, func(t *testing.T) {
+			var mu sync.Mutex
 			var seen []string
 			c := dialRiteWith(t, r, RiteOptions{Visible: func(p server.Principal, inf *Info) bool {
+				mu.Lock()
+				defer mu.Unlock()
 				seen = append(seen, p.ID+" "+inf.Name)
 				return tt.visible
 			}})
@@ -303,8 +306,14 @@ func TestRiteHidesToolsAPrincipalMayNotSee(t *testing.T) {
 			if (len(cmds) == 1) != tt.visible {
 				t.Fatalf("commands %v", cmds)
 			}
-			if len(seen) == 0 || seen[0] != "alice probe" {
-				t.Fatalf("Visible saw %v", seen)
+			mu.Lock()
+			first := ""
+			if len(seen) > 0 {
+				first = seen[0]
+			}
+			mu.Unlock()
+			if first != "alice probe" {
+				t.Fatalf("Visible saw %q", first)
 			}
 			comp := c.call("proc.complete", map[string]any{"argv": []string{"pr"}, "index": 0})
 			if got := len(comp["candidates"].([]any)); (got == 1) != tt.visible {

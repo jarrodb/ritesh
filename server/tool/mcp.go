@@ -26,7 +26,9 @@ type MCPOptions struct {
 	Server *mcp.ServerOptions
 	// Include picks the tools the server serves. Nil: every tool. To serve
 	// each caller its own tools over streamable HTTP, build a server per kind
-	// of caller and choose it in the handler's getServer.
+	// of caller and choose it in the handler's getServer, with
+	// StreamableHTTPOptions.Stateless: a stateful handler calls getServer
+	// once per session and keeps that server for the session's life.
 	Include func(inf *Info) bool
 }
 
@@ -39,12 +41,17 @@ func MCPServer(r *Registry, impl *mcp.Implementation, o MCPOptions) *mcp.Server 
 	}
 	s := mcp.NewServer(impl, o.Server)
 	r.mu.RLock()
-	defer r.mu.RUnlock()
+	entries := make([]entry, 0, len(r.order))
 	for _, n := range r.order {
-		if o.Include != nil && !o.Include(r.tools[n].info()) {
+		entries = append(entries, r.tools[n])
+	}
+	r.mu.RUnlock()
+	// Include runs outside the lock, so it may call back into the registry.
+	for _, e := range entries {
+		if o.Include != nil && !o.Include(e.info()) {
 			continue
 		}
-		r.tools[n].addMCP(s, r, o)
+		e.addMCP(s, r, o)
 	}
 	return s
 }
