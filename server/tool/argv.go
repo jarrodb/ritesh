@@ -30,7 +30,8 @@ type adapterFlags struct {
 //     and so is a dash and a digit (-1) unless the digit is a short flag
 //     (-4, -6).
 //   - singleDash: -name is --name (-connect x, -help), and there are no
-//     short flags or clusters; a dash and a digit is a value.
+//     clusters. A short flag is taken alone (-4); a dash and a digit is
+//     otherwise a value.
 func parseArgv(words []string, flags []Flag, singleDash bool) (map[string]any, adapterFlags, error) {
 	var af adapterFlags
 	byName := map[string]*Flag{}
@@ -97,7 +98,7 @@ func parseArgv(words []string, flags []Flag, singleDash bool) (map[string]any, a
 	flagsDone := false
 	for i := 0; i < len(words); i++ {
 		w := words[i]
-		if singleDash && !flagsDone && len(w) > 1 && w[0] == '-' && w[1] != '-' {
+		if singleDash && !flagsDone && len(w) > 1 && w[0] == '-' && w[1] != '-' && byShort[w[1:]] == nil {
 			if isDigit(w[1]) {
 				if err := bare(w); err != nil {
 					return nil, af, err

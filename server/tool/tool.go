@@ -53,7 +53,7 @@ type Tool[In, Out, Event any] struct {
 	Schema func(in *Schema)
 	// SingleDash takes flags as long names after one dash or two
 	// (-connect host:443, --connect host:443), as openssl, find, and Go's
-	// flag package do: there are no short flags and no clusters.
+	// flag package do. A short flag is taken alone (-4), never in a cluster.
 	SingleDash bool
 
 	// Run does the work. emit reports progress; the returned Out is the
