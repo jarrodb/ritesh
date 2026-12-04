@@ -110,17 +110,8 @@ var reserved = []string{"help", "json", "jsonl"}
 // fields are misordered, when a field is named help, json, or jsonl, and
 // when a name is taken.
 func Register[In, Out, Event any](r *Registry, t Tool[In, Out, Event]) error {
-	if t.Name == "" || t.Run == nil {
-		return errors.New("tool: a tool needs a Name and a Run")
-	}
-	if t.Name == "help" || strings.HasPrefix(t.Name, "-") {
-		return fmt.Errorf("tool: the name %q belongs to the CLI", t.Name)
-	}
-	if t.Name == "." || t.Name == ".." {
-		return fmt.Errorf("tool: the name %q cannot be a command's file name", t.Name)
-	}
-	if !toolName.MatchString(t.Name) {
-		return fmt.Errorf("tool: the name %q is not 1 to 128 of A-Z a-z 0-9 _ - . (what MCP publishes)", t.Name)
+	if err := checkTool(t.Name, t.Run != nil); err != nil {
+		return err
 	}
 	in, err := jsonschema.For[In](nil)
 	if err != nil {
@@ -130,10 +121,35 @@ func Register[In, Out, Event any](r *Registry, t Tool[In, Out, Event]) error {
 	if err != nil {
 		return fmt.Errorf("tool %s: %w", t.Name, err)
 	}
+	return register(r, t, in, flags, nil, true)
+}
+
+// checkTool refuses a tool without a Run and names the CLI, the file system,
+// or MCP cannot take.
+func checkTool(name string, hasRun bool) error {
+	if name == "" || !hasRun {
+		return errors.New("tool: a tool needs a Name and a Run")
+	}
+	if name == "help" || strings.HasPrefix(name, "-") {
+		return fmt.Errorf("tool: the name %q belongs to the CLI", name)
+	}
+	if name == "." || name == ".." {
+		return fmt.Errorf("tool: the name %q cannot be a command's file name", name)
+	}
+	if !toolName.MatchString(name) {
+		return fmt.Errorf("tool: the name %q is not 1 to 128 of A-Z a-z 0-9 _ - . (what MCP publishes)", name)
+	}
+	return nil
+}
+
+// register adds a tool whose input schema and flags are known. out, when set,
+// is the output schema in place of the one generated from Out. boolFalse
+// gives an absent boolean the value false.
+func register[In, Out, Event any](r *Registry, t Tool[In, Out, Event], in *Schema, flags []Flag, out *Schema, boolFalse bool) error {
 	if t.Schema != nil {
 		t.Schema(in)
 	}
-	argvDefaults(in, flags)
+	argvDefaults(in, flags, boolFalse)
 	for i := range flags {
 		p := in.Properties[flags[i].Name]
 		flags[i].Help = p.Description
@@ -146,9 +162,10 @@ func Register[In, Out, Event any](r *Registry, t Tool[In, Out, Event]) error {
 	if err != nil {
 		return fmt.Errorf("tool %s: input schema: %w", t.Name, err)
 	}
-	out, err := jsonschema.For[Out](nil)
-	if err != nil {
-		return fmt.Errorf("tool %s: output schema: %w", t.Name, err)
+	if out == nil {
+		if out, err = jsonschema.For[Out](nil); err != nil {
+			return fmt.Errorf("tool %s: output schema: %w", t.Name, err)
+		}
 	}
 	outR, err := out.Resolve(nil)
 	if err != nil {
@@ -192,13 +209,14 @@ func MustRegister[In, Out, Event any](r *Registry, t Tool[In, Out, Event]) {
 	}
 }
 
-// argvDefaults: on argv an absent boolean is false, so a boolean defaults to
-// false. A field with a default is never required: the default fills it. A
-// slice is required when its field is (no omitempty, no default).
-func argvDefaults(in *Schema, flags []Flag) {
+// argvDefaults: on argv an absent boolean is false, so with boolFalse a
+// boolean defaults to false. A field with a default is never required: the
+// default fills it. A slice is required when its field is (no omitempty, no
+// default).
+func argvDefaults(in *Schema, flags []Flag, boolFalse bool) {
 	for _, f := range flags {
 		p := in.Properties[f.Name]
-		if f.Type == "boolean" && !f.Repeat && p.Default == nil {
+		if boolFalse && f.Type == "boolean" && !f.Repeat && p.Default == nil {
 			p.Default = json.RawMessage("false")
 		}
 		if p.Default != nil {
