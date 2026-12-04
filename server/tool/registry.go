@@ -49,6 +49,8 @@ type Info struct {
 	Usage string
 	// Flags are the input's fields as argv sees them, in field order.
 	Flags []Flag
+	// SingleDash is Tool.SingleDash: -name is --name.
+	SingleDash bool
 }
 
 // Flag is one field of a tool's input as argv takes it.
@@ -168,6 +170,7 @@ func Register[In, Out, Event any](r *Registry, t Tool[In, Out, Event]) error {
 		Event:       ev,
 		Usage:       usage(t.Name, flags),
 		Flags:       flags,
+		SingleDash:  t.SingleDash,
 	}}
 	r.mu.Lock()
 	defer r.mu.Unlock()

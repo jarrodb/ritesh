@@ -84,7 +84,7 @@ func (r *Registry) Run(ctx context.Context, c Call, words []string, o IO) int {
 		return ExitUsage
 	}
 	inf := e.info()
-	args, af, err := parseArgv(words, inf.Flags)
+	args, af, err := parseArgv(words, inf.Flags, inf.SingleDash)
 	if err == nil && af.json && af.jsonl {
 		err = usageErr("--json and --jsonl cannot both be given")
 	}

@@ -29,7 +29,9 @@ type adapterFlags struct {
 //     Flags may come between them; -- ends flags. A lone dash is a value,
 //     and so is a dash and a digit (-1) unless the digit is a short flag
 //     (-4, -6).
-func parseArgv(words []string, flags []Flag) (map[string]any, adapterFlags, error) {
+//   - singleDash: -name is --name (-connect x, -help), and there are no
+//     short flags or clusters; a dash and a digit is a value.
+func parseArgv(words []string, flags []Flag, singleDash bool) (map[string]any, adapterFlags, error) {
 	var af adapterFlags
 	byName := map[string]*Flag{}
 	byShort := map[string]*Flag{}
@@ -95,6 +97,15 @@ func parseArgv(words []string, flags []Flag) (map[string]any, adapterFlags, erro
 	flagsDone := false
 	for i := 0; i < len(words); i++ {
 		w := words[i]
+		if singleDash && !flagsDone && len(w) > 1 && w[0] == '-' && w[1] != '-' {
+			if isDigit(w[1]) {
+				if err := bare(w); err != nil {
+					return nil, af, err
+				}
+				continue
+			}
+			w = "-" + w
+		}
 		switch {
 		case flagsDone || w == "-" || !strings.HasPrefix(w, "-") ||
 			(len(w) > 1 && w[1] != '-' && isDigit(w[1]) && byShort[w[1:2]] == nil):
