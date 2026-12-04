@@ -71,7 +71,9 @@ func RegisterSchema(r *Registry, s SchemaTool) error {
 	}
 	out := s.Output
 	if out == nil {
-		out = &Schema{}
+		// An empty schema would encode as true, which rite.1 descriptors
+		// refuse: a description keeps it an object that accepts anything.
+		out = &Schema{Description: "Any JSON value."}
 	}
 	t := Tool[Args, any, None]{
 		Name: s.Name, Summary: s.Summary, Description: s.Description,

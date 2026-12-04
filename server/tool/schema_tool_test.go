@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/jarrodb/ritesh/server"
 )
 
 // schemaRegistry holds one SchemaTool that echoes its arguments.
@@ -187,5 +189,17 @@ func TestSchemaToolNilResult(t *testing.T) {
 	res, err := mcpClient(t, r, nil).CallTool(t.Context(), &mcp.CallToolParams{Name: "nothing"})
 	if err != nil || res.IsError || textOf(res) != "none\n" || !rendered {
 		t.Fatalf("%v %+v rendered=%v", err, res, rendered)
+	}
+}
+
+func TestSchemaToolOverRite(t *testing.T) {
+	c := dialRiteWith(t, schemaRegistry(t), RiteOptions{})
+	cmds := c.hello(server.CapToolSchema)["commands"].([]any)
+	if len(cmds) != 1 {
+		t.Fatalf("commands %v", cmds)
+	}
+	run := c.run(1, "things.update", "a", "b", "--name", "n", "--json")
+	if run.code != 0 || !strings.Contains(strings.Join(run.stdout, ""), `"name": "n"`) {
+		t.Fatalf("run %+v", run)
 	}
 }
