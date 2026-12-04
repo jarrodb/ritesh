@@ -24,6 +24,12 @@ type MCPOptions struct {
 	Log *slog.Logger
 	// Server options for mcp.NewServer.
 	Server *mcp.ServerOptions
+	// Include picks the tools the server serves. Nil: every tool. To serve
+	// each caller its own tools over streamable HTTP, build a server per kind
+	// of caller and choose it in the handler's getServer, with
+	// StreamableHTTPOptions.Stateless: a stateful handler calls getServer
+	// once per session and keeps that server for the session's life.
+	Include func(inf *Info) bool
 }
 
 // MCPServer returns an MCP server serving every registered tool, through the
@@ -35,9 +41,17 @@ func MCPServer(r *Registry, impl *mcp.Implementation, o MCPOptions) *mcp.Server 
 	}
 	s := mcp.NewServer(impl, o.Server)
 	r.mu.RLock()
-	defer r.mu.RUnlock()
+	entries := make([]entry, 0, len(r.order))
 	for _, n := range r.order {
-		r.tools[n].addMCP(s, r, o)
+		entries = append(entries, r.tools[n])
+	}
+	r.mu.RUnlock()
+	// Include runs outside the lock, so it may call back into the registry.
+	for _, e := range entries {
+		if o.Include != nil && !o.Include(e.info()) {
+			continue
+		}
+		e.addMCP(s, r, o)
 	}
 	return s
 }
@@ -59,7 +73,7 @@ func (e *typed[In, Out, Event]) addMCP(s *mcp.Server, r *Registry, o MCPOptions)
 			OpenWorldHint:   &open,
 		},
 	}
-	mcp.AddTool(s, t, func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
+	handle := func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
 		var zero Out
 		c := Call{Principal: "local", Adapter: "mcp", Tool: inf.Name}
 		if o.Principal != nil {
@@ -173,9 +187,44 @@ func (e *typed[In, Out, Event]) addMCP(s *mcp.Server, r *Registry, o MCPOptions)
 				text.WriteString(u.msg + "\n")
 			}
 			record(StatusFailed, err)
-			return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: text.String()}}}, out.(Out), nil
+			return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: text.String()}}}, asOut[Out](out), nil
 		}
 		record(StatusOK, nil)
-		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text.String()}}}, out.(Out), nil
-	})
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text.String()}}}, asOut[Out](out), nil
+	}
+	if e.schema {
+		if inf.Output == nil || inf.Output.Type != "object" {
+			t.OutputSchema = nil // MCP's structured content is an object
+		}
+		s.AddTool(t, e.rawMCP(handle))
+		return
+	}
+	mcp.AddTool(s, t, handle)
+}
+
+// rawMCP serves a schema tool without the SDK's typed decoding, which would
+// read every number as a float64 and fill defaults the caller left out: the
+// arguments are decoded with exact numbers and validated as given.
+func (e *typed[In, Out, Event]) rawMCP(handle func(context.Context, *mcp.CallToolRequest, In) (*mcp.CallToolResult, Out, error)) mcp.ToolHandler {
+	return func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		args, err := decodeArgs(req.Params.Arguments, e.inf)
+		if err == nil {
+			err = e.inR.Validate(args)
+		}
+		if err != nil {
+			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "invalid arguments: " + err.Error()}
+		}
+		res, out, err := handle(ctx, req, any(Args(args)).(In))
+		if err != nil {
+			var je *jsonrpc.Error
+			if errors.As(err, &je) {
+				return nil, err
+			}
+			return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: err.Error()}}}, nil
+		}
+		if e.inf.Output != nil && e.inf.Output.Type == "object" {
+			res.StructuredContent = out
+		}
+		return res, nil
+	}
 }

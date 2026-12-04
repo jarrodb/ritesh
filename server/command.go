@@ -37,6 +37,15 @@ type Command struct {
 	// and its schemas go to clients that send the tool.schema capability.
 	// The tool package fills them.
 	Schemas *Schemas
+
+	// Visible says whether a principal may see and run the command. A hidden
+	// command is left out of rite.hello and completion and is not found when
+	// run. Nil: every principal.
+	Visible func(Principal) bool
+}
+
+func (c *Command) visibleTo(p Principal) bool {
+	return c.Visible == nil || c.Visible(p)
 }
 
 // The capabilities of rite.hello that concern tool commands.

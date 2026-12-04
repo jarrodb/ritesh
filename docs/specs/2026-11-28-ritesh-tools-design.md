@@ -100,6 +100,10 @@ Every run gets a `Call`: the principal (rite.1's `Authenticate` result; `local` 
 
 Input that fails parsing or the schema never reaches `Admit` or `Record`.
 
+A host that builds tools from another description (an API's operations) registers a `SchemaTool` with `RegisterSchema`: its input is a JSON Schema object of flat properties (booleans, strings, integers, numbers and arrays of those) with named positionals, and `Run` receives `Args`, the arguments as given. An absent property stays absent, a boolean flag included (`--no-name` gives false), so a host can send a partial update. Integers stay exact; no default is filled in. Argv, rite.1, MCP and `Invoke` treat it like a typed tool; it has no events.
+
+A host whose callers may run different tools picks them per caller. rite.1: `RiteOptions.Visible(principal, info)`, set on each command as `server.Command.Visible`, leaves a hidden tool out of `rite.hello` and completion, and `proc.start` answers it as not found. MCP: `MCPOptions.Include(info)` picks the tools of one server; a streamable HTTP host builds a server per kind of caller and chooses it in `getServer`, in stateless mode, since a stateful handler keeps a session's first server for the session's life. Both predicates run outside the server's and registry's locks. A stateless streamable HTTP server runs each tool on the HTTP request's context, so the host's middleware hands the tool what it needs per request (the caller's credential), never through `Call`.
+
 <<<<<<< ours
 ||| codex reject: Cost, Call, and Meter are speculative for the first consumer, and an after-run meter cannot do the quota or payment admission it claims. Remove them from v1, or define a pre-run Admit and a post-run Record.
 ||| claude accept-partial: the owner intends a paid service, so the seam stays; the after-run-only meter was wrong. Two no-op hooks, Admit before and Record after, and no cost classes or call ids until billing is designed.
