@@ -14,6 +14,10 @@ type RiteOptions struct {
 	// Log receives internal errors, whose details never reach the client.
 	// Nil: slog.Default().
 	Log *slog.Logger
+	// Visible says whether a principal may see and run a tool. A hidden tool
+	// is left out of rite.hello and completion and is not found when run.
+	// Nil: every principal sees every tool.
+	Visible func(p server.Principal, inf *Info) bool
 }
 
 // AddRite registers every tool of r as a command of s. A tool reads argv as
@@ -31,7 +35,12 @@ func AddRite(s *server.Server, r *Registry, o RiteOptions) {
 
 func riteCommand(r *Registry, inf *Info, o RiteOptions) server.Command {
 	name := inf.Name
+	var visible func(server.Principal) bool
+	if o.Visible != nil {
+		visible = func(p server.Principal) bool { return o.Visible(p, inf) }
+	}
 	return server.Command{
+		Visible: visible,
 		Name:    name,
 		Summary: inf.Summary,
 		Usage:   inf.Usage,

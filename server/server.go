@@ -169,19 +169,28 @@ func (s *Server) lookupLocked(name string) *Command {
 	return nil
 }
 
-func (s *Server) lookup(name string) *Command {
+// lookup returns the command named name that p may see, or nil.
+func (s *Server) lookup(name string, p Principal) *Command {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.lookupLocked(name)
+	c := s.lookupLocked(name)
+	if c == nil || !c.visibleTo(p) {
+		return nil
+	}
+	return c
 }
 
 // commandInfos returns the commands as rite.hello reports them, with their
-// schemas when schemas is set, and whether any is a tool command.
-func (s *Server) commandInfos(schemas bool) (infos []commandInfo, tools bool) {
+// schemas when schemas is set, and whether any is a tool command. Only the
+// commands p may see are listed.
+func (s *Server) commandInfos(schemas bool, p Principal) (infos []commandInfo, tools bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	infos = make([]commandInfo, 0, len(s.commands))
 	for _, c := range s.commands {
+		if !c.visibleTo(p) {
+			continue
+		}
 		infos = append(infos, c.info(schemas))
 		tools = tools || c.Schemas != nil
 	}

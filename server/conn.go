@@ -316,7 +316,7 @@ func (c *conn) handshake() bool {
 // asked for them, and only when the message still fits maxMessageBytes.
 func (c *conn) helloReply(id int64, session string, resumed, schemas bool) []byte {
 	build := func(schemas bool) []byte {
-		commands, tools := c.srv.commandInfos(schemas)
+		commands, tools := c.srv.commandInfos(schemas, c.principal)
 		caps := []string{}
 		if tools {
 			if schemas {

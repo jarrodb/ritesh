@@ -27,6 +27,11 @@ type riteConn struct {
 
 func dialRite(t *testing.T, r *Registry, log *slog.Logger) *riteConn {
 	t.Helper()
+	return dialRiteWith(t, r, RiteOptions{Log: log})
+}
+
+func dialRiteWith(t *testing.T, r *Registry, o RiteOptions) *riteConn {
+	t.Helper()
 	srv := server.New(server.Options{
 		Authenticate: func(_ context.Context, token string) (server.Principal, error) {
 			if token != "t" {
@@ -37,7 +42,7 @@ func dialRite(t *testing.T, r *Registry, log *slog.Logger) *riteConn {
 		Origins: []string{"http://test"},
 		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
-	AddRite(srv, r, RiteOptions{Log: log})
+	AddRite(srv, r, o)
 	hs := httptest.NewServer(srv)
 	t.Cleanup(hs.Close)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -279,5 +284,42 @@ func TestRiteInterrupt(t *testing.T) {
 			}
 			return
 		}
+	}
+}
+
+func TestRiteHidesToolsAPrincipalMayNotSee(t *testing.T) {
+	r := registry(t, nil)
+	for _, tt := range []struct {
+		name    string
+		visible bool
+	}{{"visible", true}, {"hidden", false}} {
+		t.Run(tt.name, func(t *testing.T) {
+			var seen []string
+			c := dialRiteWith(t, r, RiteOptions{Visible: func(p server.Principal, inf *Info) bool {
+				seen = append(seen, p.ID+" "+inf.Name)
+				return tt.visible
+			}})
+			cmds := c.hello()["commands"].([]any)
+			if (len(cmds) == 1) != tt.visible {
+				t.Fatalf("commands %v", cmds)
+			}
+			if len(seen) == 0 || seen[0] != "alice probe" {
+				t.Fatalf("Visible saw %v", seen)
+			}
+			comp := c.call("proc.complete", map[string]any{"argv": []string{"pr"}, "index": 0})
+			if got := len(comp["candidates"].([]any)); (got == 1) != tt.visible {
+				t.Fatalf("completion %v", comp)
+			}
+			if tt.visible {
+				return
+			}
+			c.write(map[string]any{"jsonrpc": "2.0", "id": 99, "method": "proc.start", "params": map[string]any{
+				"pid": 1, "argv": []string{"probe", "h"}, "cwd": "", "env": map[string]any{},
+				"stdio": map[string]any{"stdin": "pipe", "stdout": "pipe", "stderr": "pipe"},
+			}})
+			if m := c.read(); m["error"] == nil {
+				t.Fatalf("a hidden tool ran: %v", m)
+			}
+		})
 	}
 }

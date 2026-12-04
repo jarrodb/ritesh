@@ -6,6 +6,8 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -261,4 +263,86 @@ func TestMCPUnsuccessfulSeparatesTheMessage(t *testing.T) {
 	if err != nil || textOf(res) != "stats\nlost\n" {
 		t.Fatalf("%q %v", textOf(res), err)
 	}
+}
+
+func TestMCPIncludePicksTools(t *testing.T) {
+	r := registry(t, nil)
+	for _, tt := range []struct {
+		name string
+		keep bool
+	}{{"included", true}, {"left out", false}} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := MCPServer(r, &mcp.Implementation{Name: "test", Version: "0"}, MCPOptions{
+				Log:     slog.New(slog.NewTextHandler(io.Discard, nil)),
+				Include: func(inf *Info) bool { return tt.keep && inf.Name == "probe" },
+			})
+			st, ct := mcp.NewInMemoryTransports()
+			if _, err := s.Connect(t.Context(), st, nil); err != nil {
+				t.Fatal(err)
+			}
+			cs, err := mcp.NewClient(&mcp.Implementation{Name: "client", Version: "0"}, nil).Connect(t.Context(), ct, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = cs.Close() })
+			list, err := cs.ListTools(t.Context(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (len(list.Tools) == 1) != tt.keep {
+				t.Fatalf("tools %+v", list.Tools)
+			}
+		})
+	}
+}
+
+type ctxKey struct{}
+
+// A stateless streamable HTTP server runs a tool on the HTTP request's
+// context, so a host's middleware can hand the tool per-request values.
+func TestMCPStatelessRunsOnTheRequestContext(t *testing.T) {
+	r := NewRegistry()
+	type in struct {
+		X string `json:"x"`
+	}
+	type out struct {
+		Got string `json:"got"`
+	}
+	if err := Register(r, Tool[in, out, None]{
+		Name: "who",
+		Run: func(ctx context.Context, _ Call, _ in, _ func(None)) (out, error) {
+			v, _ := ctx.Value(ctxKey{}).(string)
+			return out{Got: v}, nil
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s := MCPServer(r, &mcp.Implementation{Name: "test", Version: "0"}, MCPOptions{Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s }, &mcp.StreamableHTTPOptions{Stateless: true})
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		h.ServeHTTP(w, req.WithContext(context.WithValue(req.Context(), ctxKey{}, req.Header.Get("X-Caller"))))
+	}))
+	t.Cleanup(hs.Close)
+	hc := &http.Client{Transport: headerTransport{"X-Caller", "alice"}}
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "client", Version: "0"}, nil).Connect(t.Context(),
+		&mcp.StreamableClientTransport{Endpoint: hs.URL, HTTPClient: hc}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+	res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "who", Arguments: map[string]any{"x": "y"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := json.Marshal(res.StructuredContent); string(b) != `{"got":"alice"}` {
+		t.Fatalf("result %s", b)
+	}
+}
+
+type headerTransport struct{ k, v string }
+
+func (h headerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	req = req.Clone(req.Context())
+	req.Header.Set(h.k, h.v)
+	return http.DefaultTransport.RoundTrip(req)
 }

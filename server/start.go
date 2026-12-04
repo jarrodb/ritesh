@@ -102,7 +102,7 @@ func (c *conn) newProc(p *startParams) (*proc, *Proc, *rpcError) {
 	if *p.Pid <= c.lastPid {
 		return nil, nil, appError(einval)
 	}
-	cmd := c.srv.lookup(p.Argv[0])
+	cmd := c.srv.lookup(p.Argv[0], c.principal)
 	if cmd == nil {
 		return nil, nil, pathError(enoent, p.Argv[0])
 	}
@@ -175,13 +175,13 @@ func (c *conn) complete(raw json.RawMessage) (any, *rpcError) {
 
 	var found []Candidate
 	if index == 0 {
-		infos, _ := c.srv.commandInfos(false)
+		infos, _ := c.srv.commandInfos(false, c.principal)
 		for _, info := range infos {
 			if strings.HasPrefix(info.Name, word) {
 				found = append(found, Candidate{Value: info.Name, Description: info.Summary})
 			}
 		}
-	} else if cmd := c.srv.lookup(argv[0]); cmd != nil {
+	} else if cmd := c.srv.lookup(argv[0], c.principal); cmd != nil {
 		switch {
 		case cmd.Complete != nil:
 			ctx := context.WithValue(c.ctx, principalKey{}, c.principal)

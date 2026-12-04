@@ -24,6 +24,10 @@ type MCPOptions struct {
 	Log *slog.Logger
 	// Server options for mcp.NewServer.
 	Server *mcp.ServerOptions
+	// Include picks the tools the server serves. Nil: every tool. To serve
+	// each caller its own tools over streamable HTTP, build a server per kind
+	// of caller and choose it in the handler's getServer.
+	Include func(inf *Info) bool
 }
 
 // MCPServer returns an MCP server serving every registered tool, through the
@@ -37,6 +41,9 @@ func MCPServer(r *Registry, impl *mcp.Implementation, o MCPOptions) *mcp.Server 
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	for _, n := range r.order {
+		if o.Include != nil && !o.Include(r.tools[n].info()) {
+			continue
+		}
 		r.tools[n].addMCP(s, r, o)
 	}
 	return s
