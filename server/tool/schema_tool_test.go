@@ -203,3 +203,18 @@ func TestSchemaToolOverRite(t *testing.T) {
 		t.Fatalf("run %+v", run)
 	}
 }
+
+func TestSchemaToolMCPTakesNullArguments(t *testing.T) {
+	r := NewRegistry()
+	if err := RegisterSchema(r, SchemaTool{
+		Name:  "nothing",
+		Input: &Schema{Type: "object"},
+		Run:   func(context.Context, Call, Args) (any, error) { return map[string]any{"ok": true}, nil },
+	}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := mcpClient(t, r, nil).CallTool(t.Context(), &mcp.CallToolParams{Name: "nothing", Arguments: nil})
+	if err != nil || res.IsError {
+		t.Fatalf("%v %+v", err, res)
+	}
+}

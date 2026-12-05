@@ -111,7 +111,9 @@ func (r *Registry) Invoke(ctx context.Context, c Call, input json.RawMessage, em
 // uint64, or float64 by its field's type. Empty input is no arguments.
 func decodeArgs(input json.RawMessage, inf *Info) (map[string]any, error) {
 	args := map[string]any{}
-	if len(bytes.TrimSpace(input)) == 0 {
+	// No arguments: empty input, or the null MCP clients send for a tool
+	// called without any.
+	if trimmed := bytes.TrimSpace(input); len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return args, nil
 	}
 	d := json.NewDecoder(bytes.NewReader(input))

@@ -1,6 +1,6 @@
 {
   "name": "riteshjs",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "rite: a shell for the browser, on xterm.js",
   "license": "MIT",
   "author": "Jarrod Baumann",
