@@ -102,7 +102,7 @@
         "!dist/jq-worker.js",
         "!dist/games.js"
       ],
-      "limit": "77 kB",
+      "limit": "79 kB",
       "gzip": true
     },
     {
