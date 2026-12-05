@@ -133,13 +133,14 @@ func (c *conn) newProc(p *startParams) (*proc, *Proc, *rpcError) {
 
 	cols, rows := c.sess.size()
 	pub := &Proc{
-		Args:      p.Argv,
-		Env:       p.Env,
-		Cwd:       *p.Cwd,
-		Stdin:     pr.stdin,
-		Stdout:    procWriter{p: pr, stream: 0},
-		Stderr:    procWriter{p: pr, stream: 1},
-		TTY:       TTY{Cols: cols, Rows: rows, Stdin: p.Stdio.Stdin, Stdout: p.Stdio.Stdout, Stderr: p.Stdio.Stderr},
+		Args:   p.Argv,
+		Env:    p.Env,
+		Cwd:    *p.Cwd,
+		Stdin:  pr.stdin,
+		Stdout: procWriter{p: pr, stream: 0},
+		Stderr: procWriter{p: pr, stream: 1},
+		TTY: TTY{Cols: cols, Rows: rows, Stdin: p.Stdio.Stdin, Stdout: p.Stdio.Stdout, Stderr: p.Stdio.Stderr,
+			Screen: c.screen && p.Stdio.Stdout == StdioTTY},
 		Principal: c.principal,
 		sess:      c.sess,
 	}

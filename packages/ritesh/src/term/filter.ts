@@ -21,9 +21,14 @@ export function createOutputFilter(policy: OutputPolicy): OutputFilter {
 /**
  * Filters text for a policy and converts "\n" to "\r\n".
  *
- * plain: printable text, "\n", "\t". Every escape sequence is removed whole.
- * sgr:   plain plus CSI sequences ending in "m" (colors and styles).
- * raw:   unchanged, including newlines.
+ * plain:  printable text, "\n", "\t". Every escape sequence is removed whole.
+ * sgr:    plain plus CSI sequences ending in "m" (colors and styles).
+ * screen: sgr plus what a full-screen program draws with, for a remote
+ *         command on the alternate screen: "\r" and backspace, cursor
+ *         movement and position, erase, insert and delete, scroll region,
+ *         save and restore, and the cursor and wrap modes. OSC, DCS, other modes, and queries the terminal would answer
+ *         (device status, attributes, window reports) are removed.
+ * raw:    unchanged, including newlines.
  *
  * An unterminated sequence at the end is dropped; streams use createOutputFilter.
  */
@@ -40,7 +45,8 @@ function filterChunk(data: string, policy: OutputPolicy): { text: string; rest: 
     if (c === ESC || c === 0x9b || c === 0x9d || c === 0x90 || (c >= 0x98 && c <= 0x9f)) {
       const end = sequenceEnd(data, i)
       if (end < 0) return { text: out, rest: data.slice(i) }
-      if (policy === "sgr" && isSgr(data, i, end)) out += normalizeSgr(data.slice(i, end))
+      if ((policy === "sgr" || policy === "screen") && isSgr(data, i, end)) out += normalizeSgr(data.slice(i, end))
+      else if (policy === "screen" && isScreenSafe(data, i, end)) out += normalizeSgr(data.slice(i, end))
       i = end
       continue
     }
@@ -48,6 +54,8 @@ function filterChunk(data: string, policy: OutputPolicy): { text: string; rest: 
       out += "\r\n"
     } else if (c === 0x09) {
       out += "\t"
+    } else if (policy === "screen" && (c === 0x0d || c === 0x08)) {
+      out += data.charAt(i)
     } else if (c >= 0x20 && c !== 0x7f && !(c >= 0x80 && c <= 0x9f)) {
       out += data.charAt(i)
     }
@@ -101,6 +109,27 @@ function sequenceEnd(s: string, i: number): number {
 function isSgr(s: string, start: number, end: number): boolean {
   const seq = s.slice(start, end)
   return /^(?:\x1b\[|\x9b)[0-9;:]*m$/.test(seq)
+}
+
+/** CSI finals a full-screen program draws with: cursor, erase, insert and delete, scroll, region, save and restore. */
+const SCREEN_FINALS = "ABCDEFGHJKLMPSTXdfr@`su"
+/**
+ * Private modes it may set: cursor visibility and autowrap. The switch to and
+ * from the alternate screen is the client's to make (remote/procs), so it
+ * never passes here, alone or combined with others.
+ */
+const SCREEN_MODES = new Set(["?25", "?7"])
+
+/** A sequence that only draws: never one the terminal answers, nor an OSC, DCS, or other mode. */
+function isScreenSafe(s: string, start: number, end: number): boolean {
+  const seq = normalizeSgr(s.slice(start, end))
+  // ESC 7 and ESC 8 save and restore the cursor; ESC M moves up a line, scrolling.
+  if (/^\x1b[78M]$/.test(seq)) return true
+  const m = /^\x1b\[([?]?[0-9;]*)([\x40-\x7e])$/.exec(seq)
+  if (!m) return false
+  const [, params = "", final = ""] = m
+  if (final === "h" || final === "l") return params.split(";").every((p) => SCREEN_MODES.has(p.startsWith("?") ? p : "?" + p) && params.startsWith("?"))
+  return !params.startsWith("?") && SCREEN_FINALS.includes(final)
 }
 
 function normalizeSgr(seq: string): string {

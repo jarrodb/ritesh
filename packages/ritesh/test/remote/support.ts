@@ -1,6 +1,7 @@
 // A fake socket, a manual clock, and a fake process for the rite.1 client
 // tests. Nothing here waits on time: timers fire when a test advances the
 // clock, and async work is awaited by turning the event loop.
+import { createOutputFilter } from "../../src/term/filter.js"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import type { Env, Proc, Stdio, Sys } from "../../src/contracts.js"
@@ -303,6 +304,10 @@ export interface FakeProc {
   abort(reason: "INT" | "EPIPE"): void
   /** stdout's reader exits: every later write to it fails. */
   breakStdout(): void
+  /** What went to the terminal unfiltered (tty.raw). */
+  raw: string[]
+  /** A key on the terminal, to whoever holds the keys; false when nobody does. */
+  press(keys: string): boolean
 }
 
 export interface FakeProcOptions {
@@ -327,6 +332,8 @@ export function fakeProc(o: FakeProcOptions): FakeProc {
   const outWriter = stdout.getWriter()
   const errWriter = stderr.getWriter()
   const control = new AbortController()
+  const raw: string[] = []
+  let keys: ((data: string) => void) | undefined
   const proc: Proc = {
     argv: o.argv, flags: {}, args: o.argv.slice(1), subcommand: [],
     stdin, stdout, stderr,
@@ -338,7 +345,25 @@ export function fakeProc(o: FakeProcOptions): FakeProc {
     uid: 1000,
     fs: new FakeVfs(),
     signal: control.signal,
-    tty: o.tty ? { ...o.tty, read: () => Promise.resolve(null), raw: () => Promise.resolve() } : null,
+    tty: o.tty
+      ? {
+          ...o.tty,
+          read: () => Promise.resolve(null),
+          raw: (data) => { raw.push(data); return Promise.resolve() },
+          screen: () => {
+            const filter = createOutputFilter("screen")
+            return (data: string) => {
+              const text = filter(data)
+              if (text !== "") raw.push(text)
+              return Promise.resolve()
+            }
+          },
+          keys: (listener) => {
+            keys = listener
+            return () => { if (keys === listener) keys = undefined }
+          },
+        }
+      : null,
     stdio: { stdin: "pipe", stdout: "pipe", stderr: "pipe", ...o.stdio },
     sys: undefined as unknown as Sys,
   }
@@ -351,5 +376,11 @@ export function fakeProc(o: FakeProcOptions): FakeProc {
     },
     abort: (reason) => { control.abort(reason) },
     breakStdout: () => { void outWriter.abort(new Error("reader exited")).catch(() => undefined) },
+    raw,
+    press: (data) => {
+      if (!keys) return false
+      keys(data)
+      return true
+    },
   }
 }

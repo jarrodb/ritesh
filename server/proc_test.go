@@ -728,7 +728,7 @@ func TestProcSeesItsWorld(t *testing.T) {
 		"stdio": msg{"stdin": "tty", "stdout": "pipe", "stderr": "tty"},
 	})
 	const want = `args=["show" "-v" "" "a b" "é"] cwd="docs/sub" env=map[EMPTY: LANG:C] ` +
-		`tty={Cols:132 Rows:43 Stdin:tty Stdout:pipe Stderr:tty} principal=alice/admin ctx=alice` + "\n"
+		`tty={Cols:132 Rows:43 Stdin:tty Stdout:pipe Stderr:tty Screen:false} principal=alice/admin ctx=alice` + "\n"
 	if p := c.notification(methodStdout); p["data"] != want {
 		t.Errorf("got  %q\nwant %q", p["data"], want)
 	}
@@ -789,5 +789,43 @@ func TestCommandPanics(t *testing.T) {
 				s.Command(c)
 			}
 		})
+	}
+}
+
+// TestScreenCapability: a client that offers term.screen is told the server
+// knows it, and a process whose stdout is the terminal may draw.
+func TestScreenCapability(t *testing.T) {
+	h := newHarness(t, nil, func(s *Server) {
+		s.Command(Command{Name: "show", Run: func(_ context.Context, p *Proc) int {
+			_, _ = fmt.Fprintf(p.Stdout, "screen=%v\n", p.TTY.Screen)
+			return 0
+		}})
+	})
+	for _, tt := range []struct {
+		caps   []string
+		stdout string
+		want   string
+	}{
+		{[]string{CapTermScreen}, "tty", "screen=true\n"},
+		{[]string{CapTermScreen}, "pipe", "screen=false\n"},
+		{[]string{}, "tty", "screen=false\n"},
+	} {
+		c := h.dial(nil)
+		hello := helloParamsFor(testToken, "")
+		hello["capabilities"] = tt.caps
+		res := c.call("rite.hello", hello)
+		caps, _ := res["capabilities"].([]any)
+		offered := false
+		for _, x := range caps {
+			offered = offered || x == CapTermScreen
+		}
+		if offered != (len(tt.caps) > 0) {
+			t.Errorf("%v: the server's capabilities %v", tt.caps, caps)
+		}
+		c.call("proc.start", msg{"pid": 1, "argv": []string{"show"}, "cwd": "", "env": msg{},
+			"stdio": msg{"stdin": "tty", "stdout": tt.stdout, "stderr": "tty"}})
+		if p := c.notification(methodStdout); p["data"] != tt.want {
+			t.Errorf("%v %s: %v", tt.caps, tt.stdout, p["data"])
+		}
 	}
 }

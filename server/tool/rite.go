@@ -48,12 +48,19 @@ func riteCommand(r *Registry, inf *Info, o RiteOptions) server.Command {
 		Schemas: riteSchemas(inf),
 		Run: func(ctx context.Context, p *server.Proc) int {
 			c := Call{Principal: p.Principal.ID, Adapter: "rite", Tool: name}
-			return r.Run(ctx, c, p.Args[1:], IO{
+			io := IO{
 				Stdout: p.Stdout,
 				Stderr: p.Stderr,
 				Color:  p.TTY.Stdout == server.StdioTTY,
 				Log:    o.Log,
-			})
+			}
+			if p.TTY.Screen {
+				io.Term = &Term{Out: p.Stdout, Size: p.Size}
+				if p.TTY.Stdin == server.StdioTTY {
+					io.Term.In = p.Stdin
+				}
+			}
+			return r.Run(ctx, c, p.Args[1:], io)
 		},
 	}
 }

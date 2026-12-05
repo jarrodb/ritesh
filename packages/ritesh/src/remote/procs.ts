@@ -26,6 +26,21 @@ export interface ProcsConfig {
   env: readonly string[]
   /** Command names known before the first hello. */
   declared: readonly string[]
+  /** Commands may draw full screen (capability term.screen). */
+  screen?: boolean
+}
+
+/* eslint-disable no-control-regex -- these match the switch to and from the alternate screen */
+/** A program switching to and from the alternate screen. */
+const SCREEN_ON = /\x1b\[\?(?:1049|1047|47)h/
+const SCREEN_OFF = /\x1b\[\?(?:1049|1047|47)l/
+/* eslint-enable no-control-regex */
+const SWITCHES = ["1049", "1047", "47"].flatMap((m) => [`\x1b[?${m}h`, `\x1b[?${m}l`])
+/** What the client writes to leave the screen whatever state it was left in. */
+const SCREEN_RESTORE = "\x1b[0m\x1b[?25h\x1b[?7h\x1b[r\x1b[?1049l"
+/** Whether text may be the start of a switch the next chunk finishes. */
+function switchPrefix(text: string): boolean {
+  return SWITCHES.some((sw) => sw.length > text.length && sw.startsWith(text))
 }
 
 interface Running {
@@ -42,6 +57,18 @@ interface Running {
   killed: boolean
   reader: ReadableStreamDefaultReader<string> | undefined
   onAbort: () => void
+  /** On the alternate screen: output is drawn raw (filtered as "screen"). */
+  screen: boolean
+  /** Stdout held back because it may begin a switch to or from the screen. */
+  held: string
+  /** Draws on the screen, filtered by the terminal. */
+  draw: ((data: string) => Promise<void>) | undefined
+  /** Keys sent so far, in order. */
+  keyTail: Promise<void>
+  /** Gives the keys back; set while the process holds them. */
+  releaseKeys: (() => void) | undefined
+  /** Stdin is the raw keys now, not lines: no eof is sent for it. */
+  rawKeys: boolean
 }
 
 /** The client's cwd relative to the remote root, or "" when it is outside the remote. */
@@ -131,6 +158,12 @@ export class RemoteProcs implements CommandSource {
       broken: false,
       killed: false,
       reader: undefined,
+      screen: false,
+      held: "",
+      draw: undefined,
+      keyTail: Promise.resolve(),
+      releaseKeys: undefined,
+      rawKeys: false,
       onAbort: () => {
         if (proc.signal.reason === "INT") this.signal(entry, "INT")
         else this.kill(entry)
@@ -209,6 +242,15 @@ export class RemoteProcs implements CommandSource {
       entry.tail = entry.tail.then(() => entry.proc.err(data)).catch(() => undefined)
       return
     }
+    if (this.canDraw(entry)) {
+      entry.tail = entry.tail
+        .then(() => (entry.broken ? undefined : this.screenOutput(entry, data)))
+        .catch(() => {
+          entry.broken = true
+          this.kill(entry)
+        })
+      return
+    }
     entry.tail = entry.tail
       .then(() => (entry.broken ? undefined : entry.proc.out(data)))
       .catch(() => {
@@ -216,6 +258,102 @@ export class RemoteProcs implements CommandSource {
         entry.broken = true
         this.kill(entry)
       })
+  }
+
+  /** A process may draw full screen: the client offered it, its stdout is this terminal, and the terminal draws. */
+  private canDraw(entry: Running): boolean {
+    return this.cfg.screen === true && entry.proc.tty?.screen !== undefined && entry.proc.stdio.stdout === "tty"
+  }
+
+  /** Stdout of a process that may draw: lines until it switches to the alternate screen, drawing on it until it switches back. */
+  private async screenOutput(entry: Running, chunk: string): Promise<void> {
+    // Output that came before the exit is still drawn: end() flushes it.
+    if (!entry.proc.tty) return
+    let data = entry.held + chunk
+    entry.held = ""
+    for (;;) {
+      const sw = entry.screen ? SCREEN_OFF.exec(data) : SCREEN_ON.exec(data)
+      if (!sw) break
+      const before = data.slice(0, sw.index)
+      data = data.slice(sw.index + sw[0].length)
+      if (entry.screen) {
+        await this.draw(entry, before)
+        await this.leaveScreen(entry)
+      } else {
+        if (before !== "") await entry.proc.out(before)
+        await this.enterScreen(entry)
+      }
+    }
+    // A tail that may begin a switch waits for the next chunk.
+    const esc = data.lastIndexOf("\x1b")
+    if (esc >= 0 && switchPrefix(data.slice(esc))) {
+      entry.held = data.slice(esc)
+      data = data.slice(0, esc)
+    }
+    if (data === "") return
+    if (entry.screen) await this.draw(entry, data)
+    else await entry.proc.out(data)
+  }
+
+  private async draw(entry: Running, data: string): Promise<void> {
+    if (data === "") return
+    entry.draw ??= entry.proc.tty?.screen?.()
+    await entry.draw?.(data)
+  }
+
+  private async enterScreen(entry: Running): Promise<void> {
+    const tty = entry.proc.tty
+    if (!tty) return
+    entry.screen = true
+    entry.draw = tty.screen?.()
+    await tty.raw("\x1b[?1049h")
+    if (entry.proc.stdio.stdin !== "tty" || !tty.keys || entry.releaseKeys) return
+    // Stdin becomes the keys: the line being read for it is given up first.
+    entry.rawKeys = true
+    await entry.reader?.cancel().catch(() => undefined)
+    for (let tries = 0; tries < 50 && !entry.ended; tries++) {
+      try {
+        entry.releaseKeys = tty.keys((keys) => { this.key(entry, keys) })
+        return
+      } catch {
+        // The line read is still unwinding.
+        await new Promise<void>((resolve) => { this.cfg.clock.setTimeout(resolve, 0) })
+      }
+    }
+  }
+
+  /** A key on the screen goes to the process, as stdin is sent (split to fit a message, waiting on the socket); ^C is still an interrupt. */
+  private key(entry: Running, keys: string): void {
+    if (entry.ended || keys === "") return
+    if (keys.includes("\x03")) {
+      this.signal(entry, "INT")
+      return
+    }
+    const budget = this.stdinBudget(entry.pid)
+    entry.keyTail = entry.keyTail.then(async () => {
+      for (const piece of splitByJsonBytes(keys, budget)) {
+        await this.drained(entry)
+        if (entry.ended) return
+        this.stdin({ pid: entry.pid, data: piece })
+      }
+    }).catch(() => undefined)
+  }
+
+  private async leaveScreen(entry: Running): Promise<void> {
+    const tty = entry.proc.tty
+    entry.screen = false
+    entry.draw = undefined
+    const held = entry.releaseKeys !== undefined
+    entry.releaseKeys?.()
+    entry.releaseKeys = undefined
+    if (tty) await tty.raw(SCREEN_RESTORE)
+    // The line read stdin had was given up for the keys and cannot come
+    // back: stdin ends, so a read for a line after the screen is not left
+    // waiting.
+    if (held && !entry.ended) {
+      await entry.keyTail
+      this.stdin({ pid: entry.pid, eof: true })
+    }
   }
 
   private signal(entry: Running, signal: SignalParams["signal"]): void {
@@ -237,6 +375,8 @@ export class RemoteProcs implements CommandSource {
     this.running.delete(entry.pid)
     entry.proc.signal.removeEventListener("abort", entry.onAbort)
     void entry.reader?.cancel().catch(() => undefined)
+    // Whatever state a full-screen process left the terminal in, it is restored.
+    entry.tail = entry.tail.then(() => (entry.screen ? this.leaveScreen(entry) : undefined)).catch(() => undefined)
     if (last !== undefined) entry.tail = entry.tail.then(() => entry.proc.err(last)).catch(() => undefined)
     if (flush) void entry.tail.then(() => { entry.resolve(code) })
     else entry.resolve(code)
@@ -261,9 +401,9 @@ export class RemoteProcs implements CommandSource {
       }
     } catch {
       // ^C errors the pipeline's streams; the abort listener has already signaled the process.
-      if (proc.signal.aborted) return
+      if (proc.signal.aborted || entry.rawKeys) return
     }
-    if (!hasEnded(entry)) this.stdin({ pid, eof: true })
+    if (!hasEnded(entry) && !entry.rawKeys) this.stdin({ pid, eof: true })
   }
 
   private stdin(params: StdinParams): void {

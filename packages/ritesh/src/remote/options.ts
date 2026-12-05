@@ -17,6 +17,14 @@ export interface RemoteOptions {
   commands?: string[]
   /** Ask the server for its tool commands' JSON Schemas (capability `tool.schema`). Default: false. */
   toolSchemas?: boolean
+  /**
+   * Let a remote command whose stdout is the terminal draw full screen
+   * (capability `term.screen`): once it switches to the alternate screen it
+   * may move the cursor and erase there, and its stdin becomes the raw keys,
+   * as a local game's does. OSC, DCS, and terminal queries stay filtered, and
+   * the terminal is restored when it leaves the screen or ends. Default: false.
+   */
+  screen?: boolean
   /** Opens the socket. Defaults to globalThis.WebSocket. */
   socket?: SocketFactory
   /** Time and timers. Defaults to Date.now and the global timers. */

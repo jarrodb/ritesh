@@ -268,6 +268,12 @@ export interface Tty {
   /** Unfiltered output. Local commands only (clear, egg animations). */
   raw(data: string): Promise<void>
   /**
+   * A writer for a remote command drawing on the alternate screen: output
+   * filtered as "screen" (cursor movement and erase pass; OSC, DCS, and
+   * queries do not), keeping a sequence split across writes.
+   */
+  screen?(): (data: string) => Promise<void>
+  /**
    * Raw input for full-screen commands: every key, paste, and IME commit goes
    * to `listener` as xterm encodes it (VT sequences, possibly several keys per
    * call), and ^C arrives as "\x03" rather than interrupting. Touch on the
@@ -493,7 +499,7 @@ export interface Completion {
 
 // ---------------------------------------------------------------- terminal
 
-export type OutputPolicy = "plain" | "sgr" | "raw"
+export type OutputPolicy = "plain" | "sgr" | "screen" | "raw"
 
 export interface TermSize {
   cols: number

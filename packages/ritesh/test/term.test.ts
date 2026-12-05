@@ -99,3 +99,13 @@ describe("term over headless xterm", () => {
     h.term.dispose()
   })
 })
+
+describe("the screen policy", () => {
+  it("keeps what a full-screen program draws with and drops the rest", () => {
+    const keep = "\x1b[H\x1b[2J\x1b[3;5H\x1b[K\x1b[1;31mred\x1b[0m\r\x1b[?25l\x1b[?25h\x1b7\x1b8\x1b[2A\x1b[5;20r"
+    expect(filterOutput(keep, "screen")).toBe(keep)
+    for (const drop of ["\x1b]0;title\x07", "\x1b]52;c;cGFzdGU=\x07", "\x1b[6n", "\x1b[c", "\x1b[>c", "\x1b[14t", "\x1b[?1000h", "\x1bP+q\x1b\\", "\x1b[4h", "\x1b[?1049h", "\x1b[?25;1049l", "\x9b?1049h"]) {
+      expect(filterOutput("a" + drop + "b", "screen")).toBe("ab")
+    }
+  })
+})

@@ -81,6 +81,7 @@ export function createRiteOn(term: Term, options: Omit<HostOptions, "element">):
       }
     },
     raw: (data) => term.write(data, "raw"),
+    screen: () => term.writer("screen"),
     keys: (listener, o = {}) => {
       if (reading > 0) throw new RiteError("ENOTSUP", "tty", "a line is being read")
       release()
