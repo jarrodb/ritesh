@@ -36,7 +36,7 @@ export function createRemote(options: RemoteOptions): RemoteClient {
     url: options.url,
     token: options.token,
     eager: options.connect === "eager",
-    capabilities: options.toolSchemas === true ? ["tool.schema"] : [],
+    capabilities: [...(options.toolSchemas === true ? ["tool.schema"] : []), ...(options.screen === true ? ["term.screen"] : [])],
     socket: options.socket ?? defaultSocket,
     clock,
     random: options.random ?? Math.random,
@@ -54,7 +54,7 @@ export function createRemote(options: RemoteOptions): RemoteClient {
     },
   })
   const fs = new RemoteFs(link, clock)
-  const procs = new RemoteProcs({ link, clock, root, env: options.env ?? [], declared: options.commands ?? [] })
+  const procs = new RemoteProcs({ link, clock, root, env: options.env ?? [], declared: options.commands ?? [], screen: options.screen === true })
 
   function changed(params: unknown): void {
     if (isRecord(params) && typeof params.path === "string") fs.changed(params.path, params.kind)

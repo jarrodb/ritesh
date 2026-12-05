@@ -464,3 +464,12 @@ describe("lazy connect and idle disconnect", () => {
     expect(socket.closedByClient).toBeUndefined()
   })
 })
+
+describe("term.screen", () => {
+  it("is offered only when asked for", async () => {
+    const { net } = rig({ screen: true, connect: "eager" })
+    const socket = await net.next()
+    socket.open()
+    expect(paramsOf(await socket.take()).capabilities).toEqual(["term.screen"])
+  })
+})

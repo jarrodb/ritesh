@@ -44,10 +44,13 @@ Result: `session`, `resumed`, `commands` (descriptors: `name`, `summary`, `usage
 |---|---|---|
 | `tool.schema` | client | Send the schemas of tool commands. |
 | `tool.schema` | server | The descriptors carry `inputSchema`, `outputSchema`, and `eventSchema` for each tool command. |
+| `term.screen` | client | A process whose stdout is the terminal may draw full screen. |
+| `term.screen` | server | Processes are told whether they may (`TTY.Screen` in the Go server). |
 | `tool.json`, `tool.jsonl` | server | Tool commands take `--json` (the result as one JSON document) and `--jsonl` (`{"event": ...}` lines, then `{"result": ...}`). |
 
 - A tool command is a command with schemas. Every client gets its `usage` and `flags`; only a client that sent `tool.schema` gets the schemas.
 - When the result with schemas would exceed `maxMessageBytes`, the server sends it without them and leaves `tool.schema` out of its capabilities.
+- `term.screen`: a process starts in lines, as every process does. When its stdout carries `ESC [ ? 1049 h` (or `47`, `1047`), the client switches to the alternate screen and draws what follows filtered as `screen`: text, colors, "\r", backspace, cursor movement and position, erase, insert and delete, scroll region, save and restore, and the cursor, wrap, and alternate screen modes. OSC, DCS, other modes, and anything the terminal would answer stay out. While it is there, a process whose stdin is the terminal reads the keys as the terminal encodes them, in `proc.stdin`; ^C is still `proc.signal` `INT`. `ESC [ ? 1049 l`, or the process ending, switches back, and the client restores the colors, cursor, wrap, and scroll region whatever the process left. What was drawn goes with the alternate screen.
 - Unknown capabilities are ignored.
 
 ## Requests

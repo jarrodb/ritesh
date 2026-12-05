@@ -588,6 +588,7 @@ function procTty(base: Tty | null, stdinIsTty: boolean, signal: AbortSignal, key
     get rows() { return base.rows },
     read: (o) => base.read(o),
     raw: (data) => base.raw(data),
+    ...(base.screen ? { screen: base.screen.bind(base) } : {}),
     keys: (listener: (data: string) => void, o?: { gesture?: (g: Gesture) => void }) => {
         if (!stdinIsTty) throw new RiteError("ENOTSUP", "tty", "raw keys need the terminal as stdin")
         if (signal.aborted) throw new RiteError("ECANCELED", "tty")

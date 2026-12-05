@@ -59,6 +59,9 @@ type IO struct {
 	Stdout io.Writer
 	Stderr io.Writer
 	Color  bool
+	// Term, when set, is the terminal a run may draw on full screen
+	// (TermFrom); not with --json or --jsonl.
+	Term *Term
 	// Log, when set, receives the details of internal errors, and Stderr gets
 	// only "internal error": the caller is not the operator. Nil: Stderr gets
 	// the details, as in a shell.
@@ -166,6 +169,9 @@ func (r *Registry) Run(ctx context.Context, c Call, words []string, o IO) int {
 		}
 	}
 
+	if o.Term != nil && !af.json && !af.jsonl {
+		ctx = context.WithValue(ctx, termKey{}, o.Term)
+	}
 	out, status, err := runGuarded(ctx, e, c, in, emit, toolTimeout(e))
 	done.Store(true)
 	// A failed event render or write outranks how the run ended.

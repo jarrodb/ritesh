@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest"
 import { pickEnv, remoteCwd, STDIN_HIGH_WATER_BYTES, STDIN_POLL_MS } from "../../src/remote/procs.js"
 import {
-  accept, connected, failure, fakeProc, type FakeProcOptions, type FakeSocket, idOf, methodOf, note, paramsOf, result, rig, settle, wellFormed,
+  accept, connected, failure, fakeProc, type FakeProcOptions, type FakeSocket, idOf, methodOf, note, paramsOf, result, rig, settle, until, wellFormed,
 } from "./support.js"
 import type { RemoteClient } from "../../src/remote/client.js"
 
@@ -397,5 +397,88 @@ describe("completion", () => {
     expect(methodOf(await socket.take())).toBe("proc.complete")
     control.abort()
     await expect(done).rejects.toMatchObject({ errno: "ECANCELED" })
+  })
+})
+
+describe("full screen", () => {
+  const tty = { cols: 80, rows: 24 }
+  const both = { stdin: "tty", stdout: "tty" } as const
+
+  it("draws on the alternate screen, takes the keys, and restores the terminal when it leaves", async () => {
+    const { client, socket } = await connected({ screen: true })
+    const { fake, exit, pid } = await start(client, socket, { argv: ["top"], tty, stdio: both })
+    socket.receive(note("proc.stdout", { pid, data: "before\n\x1b[?1049h\x1b[H\x1b[2J\x1b]52;c;cGFzdGU=\x07frame\x1b[6n" }))
+    await until(() => (fake.press("") ? true : undefined), "the keys")
+    expect(fake.out).toEqual(["before\n"])
+    // The clipboard write and the cursor report request are filtered out.
+    expect(fake.raw).toEqual(["\x1b[?1049h", "\x1b[H\x1b[2Jframe"])
+    expect(fake.press("q")).toBe(true)
+    const keyed = await socket.take()
+    expect([methodOf(keyed), paramsOf(keyed)]).toEqual(["proc.stdin", { pid, data: "q" }])
+    // ^C on the screen is still an interrupt.
+    fake.press("\x03")
+    const sig = await socket.take()
+    expect([methodOf(sig), paramsOf(sig)]).toEqual(["proc.signal", { pid, signal: "INT" }])
+    socket.receive(note("proc.stdout", { pid, data: "\x1b[?1049lafter\n" }))
+    socket.receive(note("proc.exit", { pid, code: 0 }))
+    expect(await exit).toBe(0)
+    expect(fake.raw.at(-1)).toContain("\x1b[?1049l")
+    expect(fake.out).toEqual(["before\n", "after\n"])
+    expect(fake.press("x")).toBe(false)
+  })
+
+  it("splits a paste into messages that fit, and ends stdin after the screen", async () => {
+    const { client, socket } = await connected({ screen: true }, { limits: { maxMessageBytes: 1024 } })
+    const { fake, exit, pid } = await start(client, socket, { argv: ["top"], tty, stdio: both })
+    socket.receive(note("proc.stdout", { pid, data: "\x1b[?1049h" }))
+    await until(() => (fake.press("") ? true : undefined), "the keys")
+    const paste = "x".repeat(5000)
+    fake.press(paste)
+    let got = ""
+    while (got.length < paste.length) {
+      const frame = await socket.take()
+      expect(methodOf(frame)).toBe("proc.stdin")
+      expect(byteLength(JSON.stringify(frame))).toBeLessThanOrEqual(1024)
+      got += paramsOf(frame).data as string
+    }
+    expect(got).toBe(paste)
+    socket.receive(note("proc.stdout", { pid, data: "\x1b[?1049l" }))
+    const eof = await socket.take()
+    expect([methodOf(eof), paramsOf(eof)]).toEqual(["proc.stdin", { pid, eof: true }])
+    socket.receive(note("proc.exit", { pid, code: 0 }))
+    expect(await exit).toBe(0)
+  })
+
+  it("restores the terminal when the process ends on the screen", async () => {
+    const { client, socket } = await connected({ screen: true })
+    const { fake, exit, pid } = await start(client, socket, { argv: ["top"], tty, stdio: both })
+    socket.receive(note("proc.stdout", { pid, data: "\x1b[?1049hdrawn" }))
+    socket.receive(note("proc.exit", { pid, code: 0 }))
+    expect(await exit).toBe(0)
+    expect(fake.raw.at(-1)).toContain("\x1b[?1049l")
+    expect(fake.press("x")).toBe(false)
+  })
+
+  it("finds a switch split across chunks", async () => {
+    const { client, socket } = await connected({ screen: true })
+    const { fake, exit, pid } = await start(client, socket, { argv: ["top"], tty, stdio: both })
+    socket.receive(note("proc.stdout", { pid, data: "a\x1b[?10" }))
+    socket.receive(note("proc.stdout", { pid, data: "49hb" }))
+    socket.receive(note("proc.exit", { pid, code: 0 }))
+    expect(await exit).toBe(0)
+    expect(fake.out).toEqual(["a"])
+    expect(fake.raw.slice(0, 2)).toEqual(["\x1b[?1049h", "b"])
+  })
+
+  it("writes as lines when stdout is not the terminal, or the client did not offer the screen", async () => {
+    for (const [options, stdio] of [[{ screen: true }, { stdin: "tty", stdout: "pipe" }], [{}, both]] as const) {
+      const { client, socket } = await connected(options)
+      const { fake, exit, pid } = await start(client, socket, { argv: ["top"], tty, stdio })
+      socket.receive(note("proc.stdout", { pid, data: "\x1b[?1049hx" }))
+      socket.receive(note("proc.exit", { pid, code: 0 }))
+      expect(await exit).toBe(0)
+      expect(fake.raw).toEqual([])
+      expect(fake.out).toEqual(["\x1b[?1049hx"])
+    }
   })
 })

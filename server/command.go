@@ -56,6 +56,11 @@ const (
 	// CapToolJSON and CapToolJSONL say tool commands take --json and --jsonl.
 	CapToolJSON  = "tool.json"
 	CapToolJSONL = "tool.jsonl"
+	// CapTermScreen from a client says a process whose stdout is its
+	// terminal may draw full screen: on the alternate screen it may move the
+	// cursor and erase, and its stdin is the raw keys. From the server it
+	// says processes are told (TTY.Screen).
+	CapTermScreen = "term.screen"
 )
 
 // Schemas are the JSON Schemas of a tool command, each a JSON object.
@@ -135,6 +140,12 @@ type TTY struct {
 	Cols, Rows int
 	// Stdin, Stdout, and Stderr are StdioTTY or StdioPipe.
 	Stdin, Stdout, Stderr string
+	// Screen says the process may draw full screen: the client offered
+	// term.screen and stdout is its terminal. It switches to the alternate
+	// screen (ESC [ ? 1049 h) to start, and back to end; there it may move
+	// the cursor and erase, and, when Stdin is the terminal too, it reads the
+	// keys from Stdin as the terminal encodes them. ^C is still a signal.
+	Screen bool
 }
 
 // Proc is one run of a command.

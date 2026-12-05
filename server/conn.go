@@ -51,7 +51,9 @@ type conn struct {
 	preAuth sync.Once // releases the address's pre-auth slot
 
 	// Set by the handshake, before any other goroutine reads them.
-	sess      *session
+	sess *session
+	// screen: the client offered term.screen.
+	screen    bool
 	principal Principal
 	limiter   *rate.Limiter
 
@@ -298,6 +300,7 @@ func (c *conn) handshake() bool {
 	c.releasePreAuth()
 	c.lastActive.Store(now.UnixNano())
 
+	c.screen = slices.Contains(p.Capabilities, CapTermScreen)
 	_ = c.send(c.helloReply(*req.ID, sess.id, resumed, slices.Contains(p.Capabilities, CapToolSchema)), nil)
 	c.ready.Store(true)
 	c.log.Debug("rite session attached", slog.String("principal", principal.ID), slog.String("session", sess.id),
@@ -323,6 +326,9 @@ func (c *conn) helloReply(id int64, session string, resumed, schemas bool) []byt
 				caps = append(caps, CapToolSchema)
 			}
 			caps = append(caps, CapToolJSON, CapToolJSONL)
+		}
+		if c.screen {
+			caps = append(caps, CapTermScreen)
 		}
 		return encodeResult(&id, helloResult{
 			Session:      session,
