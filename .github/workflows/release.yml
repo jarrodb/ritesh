@@ -95,8 +95,15 @@ jobs:
 
       - name: Tag the Go module on the same commit
         run: |
-          git tag "server/${GITHUB_REF_NAME}" "$GITHUB_SHA"
-          git push origin "server/${GITHUB_REF_NAME}"
+          t="server/${GITHUB_REF_NAME}"
+          at=$(git rev-parse -q --verify "refs/tags/$t^{commit}" || true)
+          if [ -n "$at" ]; then
+            test "$at" = "$GITHUB_SHA" || { echo "$t is on $at, not $GITHUB_SHA"; exit 1; }
+            echo "$t is already on this commit"
+            exit 0
+          fi
+          git tag "$t" "$GITHUB_SHA"
+          git push origin "$t"
 
       - name: The CDNs serve the published bytes
         run: |
@@ -104,7 +111,7 @@ jobs:
           for f in rite.bundle.min.js rite.css; do
             for url in "https://cdn.jsdelivr.net/npm/riteshjs@$v/dist/$f" "https://unpkg.com/riteshjs@$v/dist/$f"; do
               ok=""
-              for i in 1 2 3 4 5 6 7 8 9 10; do
+              for _ in $(seq 1 20); do
                 if curl -sfL "$url" -o fetched && cmp -s fetched "packed/package/dist/$f"; then ok=1; break; fi
                 sleep 30
               done
@@ -129,4 +136,8 @@ jobs:
             echo
             echo "Go: \`go get github.com/jarrodb/ritesh/server@$GITHUB_REF_NAME\`"
           } > notes.md
-          gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file notes.md
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release edit "$GITHUB_REF_NAME" --notes-file notes.md
+          else
+            gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file notes.md
+          fi
