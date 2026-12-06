@@ -42,6 +42,7 @@ The bundle includes xterm.js; the page needs no other script.
 | `persist` | `{ key, store? }`: keep the user's home across reloads (below) |
 | `theme`, `font` | xterm colors (`themes.brass`, `tide`, `dusk`, `paper`, or your own) and font; load web fonts before `createRite` |
 | `onAction` | called for an action inode; `preventDefault()` stops rite's default |
+| `onEnd` | the session ended (`exit`, or Ctrl-D on an empty line); dispose the terminal here to close it, or leave it and rite offers a restart |
 
 ## Builtins
 

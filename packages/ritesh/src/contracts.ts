@@ -617,6 +617,8 @@ export interface HostOptions {
   font?: { family?: string; size?: number }
   screenReaderMode?: boolean
   onAction?: (e: ActionEvent) => void
+  /** The session ended (`exit`, or Ctrl-D on an empty line). Given, the host decides what follows: dispose to close, or leave it and rite offers a restart. */
+  onEnd?: () => void
 }
 
 /** What rite/remote hands to createRite. Core never imports the remote module. */
