@@ -15,6 +15,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"maps"
 	mrand "math/rand/v2"
 	"net/url"
 	"os"
@@ -238,13 +239,15 @@ func sensorURL(hub string) (string, error) {
 
 // conn is one connection to the hub.
 type conn struct {
-	o    Options
-	pr   *proved
-	ws   *websocket.Conn
-	mu   sync.Mutex // guards sess's sending side and runs
-	sess *link.Session
-	runs map[uint64]context.CancelFunc
-	sent []string // the capabilities the hub last heard
+	o        Options
+	pr       *proved
+	ws       *websocket.Conn
+	mu       sync.Mutex // guards sess's sending side and runs
+	sess     *link.Session
+	runs     map[uint64]context.CancelFunc
+	sent     []string          // the capabilities the hub last heard
+	sentWhy  map[string]string // and why the others failed
+	watching bool              // watchCaps runs, from the first ready
 }
 
 func (c *conn) send(ctx context.Context, typ string, body any) error {
@@ -280,7 +283,7 @@ func session(ctx context.Context, o Options, endpoint string, pr *proved) error 
 	}
 	c := &conn{o: o, pr: pr, ws: ws, sess: link.NewSession(ch.Conn, o.Key, o.HubKeys, 0), runs: map[uint64]context.CancelFunc{}}
 	caps, why := pr.get()
-	c.sent = caps
+	c.sent, c.sentWhy = caps, why
 	hello := link.Hello{Nonce: ch.Nonce, Origin: strings.TrimSuffix(o.Hub, "/"), Key: link.EncodeKey(o.Key.Public().(ed25519.PublicKey)),
 		Version: o.Version, Tools: Hashes(o.Registry), Caps: caps, Why: why,
 		Join: o.Join, Name: o.Name, Location: o.Location, Network: o.Network}
@@ -291,7 +294,6 @@ func session(ctx context.Context, o Options, endpoint string, pr *proved) error 
 	sctx, stop := context.WithCancel(ctx)
 	defer stop()
 	defer c.cancelAll()
-	go c.watchCaps(sctx)
 	for {
 		_, data, err := ws.Read(sctx)
 		if err != nil {
@@ -329,6 +331,10 @@ func (c *conn) frame(ctx context.Context, f link.Frame) error {
 			return err
 		}
 		_, _ = fmt.Fprintf(c.o.Out, "enrolled as %s at %s\n", r.Name, c.o.Hub)
+		if !c.watching { // a pending sensor that speaks first is dropped
+			c.watching = true
+			go c.watchCaps(ctx)
+		}
 	case link.TypeRun:
 		r, err := link.Decode[link.Run](f)
 		if err != nil {
@@ -420,11 +426,11 @@ func (c *conn) watchCaps(ctx context.Context) {
 		case <-t.C:
 		}
 		caps, why := c.pr.get()
-		if slices.Equal(caps, c.sent) {
+		if slices.Equal(caps, c.sent) && maps.Equal(why, c.sentWhy) {
 			continue
 		}
 		if c.send(ctx, link.TypeCaps, link.Caps{Caps: caps, Why: why}) == nil {
-			c.sent = caps
+			c.sent, c.sentWhy = caps, why
 		}
 	}
 }

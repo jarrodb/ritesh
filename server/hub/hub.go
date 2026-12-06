@@ -102,9 +102,10 @@ type Options struct {
 
 // Hub is the sensors' meeting point.
 type Hub struct {
-	o   Options
-	ops chan func(*state)
-	now func() time.Time
+	o       Options
+	ops     chan func(*state)
+	stopped chan struct{} // closed when Start returns
+	now     func() time.Time
 }
 
 // state is owned by Start's goroutine.
@@ -133,11 +134,12 @@ func New(o Options) *Hub {
 	if o.Log == nil {
 		o.Log = slog.Default()
 	}
-	return &Hub{o: o, ops: make(chan func(*state)), now: time.Now}
+	return &Hub{o: o, ops: make(chan func(*state)), stopped: make(chan struct{}), now: time.Now}
 }
 
 // Start owns the hub's state until ctx ends.
 func (h *Hub) Start(ctx context.Context) {
+	defer close(h.stopped)
 	st := &state{file: map[string]Enrolled{}, db: map[string]Enrolled{}, approved: map[string]Enrolled{}, codes: map[string]*waiting{},
 		live: map[string]*sensor{}, lastSaid: map[string]time.Time{}}
 	var lastList []byte
@@ -253,20 +255,20 @@ func (h *Hub) Start(ctx context.Context) {
 	}
 }
 
-// do runs op on the state and waits for it; false when the hub stopped.
+// do runs op on the state and waits for it; false when the hub stopped or
+// ctx ended before Start took op. Start runs an op as it takes it, so once
+// taken, do waits for it whatever ctx does.
 func (h *Hub) do(ctx context.Context, op func(*state)) bool {
 	done := make(chan struct{})
 	select {
 	case h.ops <- func(st *state) { op(st); close(done) }:
 	case <-ctx.Done():
 		return false
-	}
-	select {
-	case <-done:
-		return true
-	case <-ctx.Done():
+	case <-h.stopped:
 		return false
 	}
+	<-done
+	return true
 }
 
 // enrolled finds a fingerprint's entry; the file wins over the database,

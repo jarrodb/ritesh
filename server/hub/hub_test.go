@@ -121,7 +121,7 @@ func newWorldWith(t *testing.T, st Store) *world {
 	srv := httptest.NewServer(nil)
 	t.Cleanup(srv.Close)
 	self := func() Sensor {
-		return Sensor{Name: "dal4", Tenant: Public, Public: true, Online: true, Capabilities: []string{}}
+		return Sensor{Name: "edge1", Tenant: Public, Public: true, Online: true, Capabilities: []string{}}
 	}
 	w.hub = New(Options{Key: hk, Origin: srv.URL, ListFile: w.list, Store: st, Reload: 20 * time.Millisecond, Quiet: time.Nanosecond, Self: self, Commands: hashes(w.hubReg), Log: log,
 		Announce: func(s Sensor, online bool) {
@@ -196,30 +196,30 @@ func TestEnrollAndRun(t *testing.T) {
 	if _, err := w.hub.Approve(t.Context(), "public", code, "Bad Name", "", "", "operator"); err == nil {
 		t.Fatal("approved a bad name")
 	}
-	if _, err := w.hub.Approve(t.Context(), "public", code, "dal4", "", "", "operator"); err == nil {
+	if _, err := w.hub.Approve(t.Context(), "public", code, "edge1", "", "", "operator"); err == nil {
 		t.Fatal("approved the hub's own name")
 	}
-	e, err := w.hub.Approve(t.Context(), "public", code, "dal5", "Austin, US", "AS64500 Test", "operator")
+	e, err := w.hub.Approve(t.Context(), "public", code, "edge2", "Austin, US", "AS64500 Test", "operator")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.hub.Approve(t.Context(), "public", code, "dal5", "", "", "operator"); err == nil {
+	if _, err := w.hub.Approve(t.Context(), "public", code, "edge2", "", "", "operator"); err == nil {
 		t.Fatal("a code worked twice")
 	}
-	out.waitFor(t, "enrolled as dal5")
-	w.wantSaid(t, "dal5 online")
-	if s, ok := w.hub.Sensor(t.Context(), Public, "dal5"); !ok || s.Location != "Austin, US" || !s.Online {
+	out.waitFor(t, "enrolled as edge2")
+	w.wantSaid(t, "edge2 online")
+	if s, ok := w.hub.Sensor(t.Context(), Public, "edge2"); !ok || s.Location != "Austin, US" || !s.Online {
 		t.Fatalf("listing: %+v %v", s, ok)
 	}
-	if names := w.hub.Sensors(t.Context(), Public); len(names) != 2 || names[0].Name != "dal4" || names[1].Name != "dal5" {
+	if names := w.hub.Sensors(t.Context(), Public); len(names) != 2 || names[0].Name != "edge1" || names[1].Name != "edge2" {
 		t.Fatalf("sensors: %+v", names)
 	}
 
-	// A run goes to dal5 and comes back; dal5's own limit refuses a second.
-	if res, err := w.run(t, Public, "dal5"); err != nil || res.Status != tool.StatusOK || !strings.Contains(string(res.Out), `"hi"`) {
+	// A run goes to edge2 and comes back; edge2's own limit refuses a second.
+	if res, err := w.run(t, Public, "edge2"); err != nil || res.Status != tool.StatusOK || !strings.Contains(string(res.Out), `"hi"`) {
 		t.Fatalf("first run: %+v %v", res, err)
 	}
-	if res, err := w.run(t, Public, "dal5"); err != nil || res.Status != tool.StatusRefused {
+	if res, err := w.run(t, Public, "edge2"); err != nil || res.Status != tool.StatusRefused {
 		t.Fatalf("second run: %+v", res)
 	}
 
@@ -228,8 +228,8 @@ func TestEnrollAndRun(t *testing.T) {
 	writeList(t, w.list, e)
 	w.hub.do(t.Context(), func(st *state) { delete(st.approved, e.Fingerprint) })
 	writeList(t, w.list)
-	w.wantSaid(t, "dal5 offline")
-	if _, ok := w.hub.Sensor(t.Context(), Public, "dal5"); ok {
+	w.wantSaid(t, "edge2 offline")
+	if _, ok := w.hub.Sensor(t.Context(), Public, "edge2"); ok {
 		t.Fatal("revoked sensor still listed")
 	}
 }
@@ -334,8 +334,8 @@ func TestFramesAfterHello(t *testing.T) {
 	w := newWorld(t)
 	_, key, _ := ed25519.GenerateKey(rand.Reader)
 	fp := link.Fingerprint(key.Public().(ed25519.PublicKey))
-	writeList(t, w.list, Enrolled{Name: "dal5", Fingerprint: fp})
-	w.hub.do(t.Context(), func(st *state) { st.file[fp] = Enrolled{Name: "dal5", Fingerprint: fp} })
+	writeList(t, w.list, Enrolled{Name: "edge2", Fingerprint: fp})
+	w.hub.do(t.Context(), func(st *state) { st.file[fp] = Enrolled{Name: "edge2", Fingerprint: fp} })
 
 	admitted := func(t *testing.T) (*websocket.Conn, *link.Session) {
 		t.Helper()
@@ -353,7 +353,7 @@ func TestFramesAfterHello(t *testing.T) {
 		}
 		// The hub's session counts the hello as the sensor's first frame.
 		_, _ = sess.Seal(link.TypeHello, nil)
-		w.wantSaid(t, "dal5 online")
+		w.wantSaid(t, "edge2 online")
 		return ws, sess
 	}
 
@@ -363,17 +363,17 @@ func TestFramesAfterHello(t *testing.T) {
 		skipped, _ := sess.Seal(link.TypeCaps, link.Caps{})
 		_ = ws.Write(t.Context(), websocket.MessageText, skipped)
 		closed(t, ws)
-		w.wantSaid(t, "dal5 offline")
+		w.wantSaid(t, "edge2 offline")
 	})
 	t.Run("a frame replayed from another connection", func(t *testing.T) {
 		ws1, sess1 := admitted(t)
 		old, _ := sess1.Seal(link.TypeCaps, link.Caps{Caps: []string{"ipv6"}})
 		_ = ws1.CloseNow()
-		w.wantSaid(t, "dal5 offline")
+		w.wantSaid(t, "edge2 offline")
 		ws2, _ := admitted(t)
 		_ = ws2.Write(t.Context(), websocket.MessageText, old)
 		closed(t, ws2)
-		w.wantSaid(t, "dal5 offline")
+		w.wantSaid(t, "edge2 offline")
 	})
 	t.Run("a result for a run it was not sent is ignored", func(t *testing.T) {
 		ws, sess := admitted(t)
@@ -382,11 +382,11 @@ func TestFramesAfterHello(t *testing.T) {
 		caps, _ := sess.Seal(link.TypeCaps, link.Caps{Caps: []string{"ipv4"}})
 		_ = ws.Write(t.Context(), websocket.MessageText, caps)
 		eventually(t, func() bool {
-			s, ok := w.hub.Sensor(t.Context(), Public, "dal5")
+			s, ok := w.hub.Sensor(t.Context(), Public, "edge2")
 			return ok && len(s.Capabilities) == 1
 		})
 		_ = ws.CloseNow()
-		w.wantSaid(t, "dal5 offline")
+		w.wantSaid(t, "edge2 offline")
 	})
 }
 
@@ -407,13 +407,13 @@ func eventually(t *testing.T, cond func() bool) {
 
 func TestOfflineListedAndRefused(t *testing.T) {
 	w := newWorld(t)
-	writeList(t, w.list, Enrolled{Name: "dal6", Fingerprint: "SHA256:x", Location: "Chicago, US"})
-	eventually(t, func() bool { _, ok := w.hub.Sensor(t.Context(), Public, "dal6"); return ok })
-	s, _ := w.hub.Sensor(t.Context(), Public, "dal6")
+	writeList(t, w.list, Enrolled{Name: "edge3", Fingerprint: "SHA256:x", Location: "Chicago, US"})
+	eventually(t, func() bool { _, ok := w.hub.Sensor(t.Context(), Public, "edge3"); return ok })
+	s, _ := w.hub.Sensor(t.Context(), Public, "edge3")
 	if s.Online || s.Location != "Chicago, US" {
 		t.Fatalf("%+v", s)
 	}
-	if res, err := w.run(t, Public, "dal6"); !errors.Is(err, ErrNoSensor) {
+	if res, err := w.run(t, Public, "edge3"); !errors.Is(err, ErrNoSensor) {
 		t.Fatalf("an offline sensor ran: %+v %v", res, err)
 	}
 }
@@ -425,18 +425,18 @@ func TestOneConnectionPerKey(t *testing.T) {
 	b := w.startSensor(t, key)
 	ca := codeOf(t, a.waitFor(t, "not enrolled yet"))
 	cb := codeOf(t, b.waitFor(t, "not enrolled yet"))
-	if _, err := w.hub.Approve(t.Context(), "public", ca, "dal5", "", "", "operator"); err != nil {
+	if _, err := w.hub.Approve(t.Context(), "public", ca, "edge2", "", "", "operator"); err != nil {
 		t.Fatal(err)
 	}
-	w.wantSaid(t, "dal5 online")
-	if _, err := w.hub.Approve(t.Context(), "public", cb, "dal7", "", "", "operator"); err != nil {
+	w.wantSaid(t, "edge2 online")
+	if _, err := w.hub.Approve(t.Context(), "public", cb, "edge4", "", "", "operator"); err != nil {
 		t.Fatal(err)
 	}
-	w.wantSaid(t, "dal7 online")
+	w.wantSaid(t, "edge4 online")
 	eventually(t, func() bool {
 		live := 0
 		for _, s := range w.hub.Sensors(t.Context(), Public) {
-			if s.Online && s.Name != "dal4" {
+			if s.Online && s.Name != "edge1" {
 				live++
 			}
 		}
@@ -709,7 +709,7 @@ func testJoin(t *testing.T, db Store) {
 	joinAs(nil, many.Token, "tims-box").waitFor(t, "name tims-box is taken")
 	// A wrong token learns nothing of tj's names.
 	joinAs(nil, DefaultTokenPrefix+""+many.ID+"_wrong", "tims-box").waitFor(t, "the token is unknown")
-	joinAs(nil, many.Token, "dal4").waitFor(t, "name dal4 is taken")
+	joinAs(nil, many.Token, "edge1").waitFor(t, "name edge1 is taken")
 	joinAs(nil, many.Token, "").waitFor(t, "enrolled as sensor-")
 	joinAs(nil, many.Token, "box-2").waitFor(t, "enrolled as box-2")
 
@@ -777,4 +777,18 @@ type namedStore struct {
 // rules in memory, and the file store.
 func testStores(t *testing.T) []namedStore {
 	return []namedStore{{"memory", &memStore{}}, {"file", NewFileStore(filepath.Join(t.TempDir(), "hub.json"))}}
+}
+
+// A stopped hub answers at once, whatever the caller's context.
+func TestStoppedHub(t *testing.T) {
+	_, hk, _ := ed25519.GenerateKey(rand.Reader)
+	h := New(Options{Key: hk, Origin: "http://hub.test", Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { h.Start(ctx); close(done) }()
+	cancel()
+	<-done
+	if l := h.Sensors(context.Background(), Public); len(l) != 0 {
+		t.Fatalf("sensors: %+v", l)
+	}
 }
