@@ -174,6 +174,8 @@ export function createRiteOn(term: Term, options: Omit<HostOptions, "element">):
       }
       flushNotices()
       if (ended) {
+        options.onEnd?.()
+        if (isDisposed()) return
         await term.write("[session ended]\n", "plain")
         if ((await editor.readText("press Enter to restart ")) === null && isDisposed()) return
         ended = false

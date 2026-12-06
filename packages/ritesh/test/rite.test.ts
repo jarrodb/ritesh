@@ -119,6 +119,48 @@ describe("rite host integration", () => {
   })
 })
 
+describe("rite session end", () => {
+  const boot = async (onEnd?: () => void) => {
+    const h = headlessTerm(80, 24)
+    const rite = createRiteOn(h.term, { hostname: "test", user: "guest", history: "memory", ...(onEnd ? { onEnd } : {}) })
+    await rite.ready
+    await settle(h)
+    return { h, rite }
+  }
+
+  it.each([
+    ["Ctrl-D on an empty line", "\x04"],
+    ["exit", "exit\r"],
+  ])("tells the host when %s ends the session", async (_, keys) => {
+    let ended = 0
+    const { h, rite } = await boot(() => { ended++ })
+    h.type(keys)
+    await settle(h)
+    expect(ended).toBe(1)
+    expect(screen(h)).toContain("[session ended]")
+    rite.dispose()
+  })
+
+  it("stops when the host disposes in onEnd", async () => {
+    const box: { rite?: { dispose(): void } } = {}
+    const { h, rite } = await boot(() => { box.rite?.dispose() })
+    box.rite = rite
+    h.type("\x04")
+    await settle(h)
+    expect(screen(h)).not.toContain("[session ended]")
+  })
+
+  it("deletes under the cursor on a line with text, and keeps the session", async () => {
+    let ended = 0
+    const { h, rite } = await boot(() => { ended++ })
+    h.type("echo ab\x1b[D\x04\r")
+    await settle(h)
+    expect(ended).toBe(0)
+    expect(screen(h).split("\n").some((l) => l.trim() === "a")).toBe(true)
+    rite.dispose()
+  })
+})
+
 describe("rite host surface", () => {
   it("keeps the motd's colors and drops its other escape sequences", async () => {
     const h = headlessTerm(80, 24)
