@@ -1,10 +1,15 @@
 # riteshjs
 
-## 0.7.1
+## 0.7.2
 
 ### Patch Changes
 
 - c3ae82d: `onEnd`: the host hears when `exit` or Ctrl-D on an empty line ends the session, and can close the terminal instead of offering a restart.
+
+## 0.7.1
+
+### Patch Changes
+
 - Server: a schema tool called over MCP with null arguments runs with none.
 
 ## 0.7.0
