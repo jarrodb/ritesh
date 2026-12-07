@@ -30,8 +30,10 @@ type Options struct {
 	// Authenticate turns the token of a rite.hello into a principal. Its
 	// context carries the values of the upgrade request's context, so a
 	// middleware can pass what it knows of the client. An error closes the
-	// connection as unauthorized (4001), which the client does not retry. A context that ran out closes it as a server error
-	// (4500), which the client does. The server never logs the token.
+	// connection as unauthorized (4001), which the client does not retry. A
+	// context that ran out, or an error wrapping ErrUnavailable, closes it as a
+	// server error (4500), which the client does. The server never logs the
+	// token.
 	// Without Authenticate every connection is refused.
 	Authenticate func(ctx context.Context, token string) (Principal, error)
 	// Origins lists the origins that may connect, each as scheme://host or
@@ -300,6 +302,12 @@ func (s *Server) untrack(c *conn) {
 	defer s.mu.Unlock()
 	delete(s.conns, c)
 }
+
+// ErrUnavailable is wrapped by an Options.Authenticate error that means the
+// token could not be judged, such as an identity provider that did not
+// answer. The connection closes as a server error (4500), which the client
+// retries, not as unauthorized.
+var ErrUnavailable = errors.New("server: authentication unavailable")
 
 var errAuthPanic = errors.New("authenticate panicked")
 
