@@ -354,8 +354,8 @@ export function fakeProc(o: FakeProcOptions): FakeProc {
           ...o.tty,
           read: () => Promise.resolve(null),
           raw: (data) => { raw.push(data); return Promise.resolve() },
-          screen: () => {
-            const filter = createOutputFilter("screen")
+          screen: (policy = "screen") => {
+            const filter = createOutputFilter(policy)
             return (data: string) => {
               const text = filter(data)
               if (text !== "") raw.push(text)

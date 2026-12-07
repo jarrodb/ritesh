@@ -28,6 +28,11 @@ export function createOutputFilter(policy: OutputPolicy): OutputFilter {
  *         movement and position, erase, insert and delete, scroll region,
  *         save and restore, and the cursor and wrap modes. OSC, DCS, other modes, and queries the terminal would answer
  *         (device status, attributes, window reports) are removed.
+ * terminal: screen plus what a terminal in the terminal (ssh) passes on:
+ *         "\n" unchanged, the bell, application cursor and keypad, bracketed
+ *         paste, mouse reports, cursor shape, insert mode, charset
+ *         designators, index and tab stops. Queries, OSC, DCS, and the
+ *         alternate screen switches (remote/procs makes those) still never pass.
  * raw:    unchanged, including newlines.
  *
  * An unterminated sequence at the end is dropped; streams use createOutputFilter.
@@ -45,16 +50,20 @@ function filterChunk(data: string, policy: OutputPolicy): { text: string; rest: 
     if (c === ESC || c === 0x9b || c === 0x9d || c === 0x90 || (c >= 0x98 && c <= 0x9f)) {
       const end = sequenceEnd(data, i)
       if (end < 0) return { text: out, rest: data.slice(i) }
-      if ((policy === "sgr" || policy === "screen") && isSgr(data, i, end)) out += normalizeSgr(data.slice(i, end))
-      else if (policy === "screen" && isScreenSafe(data, i, end)) out += normalizeSgr(data.slice(i, end))
+      const drawing = policy === "screen" || policy === "terminal"
+      if ((policy === "sgr" || drawing) && isSgr(data, i, end)) out += normalizeSgr(data.slice(i, end))
+      else if (drawing && isScreenSafe(data, i, end)) out += normalizeSgr(data.slice(i, end))
+      else if (policy === "terminal" && isTerminalSafe(data, i, end)) out += normalizeSgr(data.slice(i, end))
       i = end
       continue
     }
     if (c === 0x0a) {
-      out += "\r\n"
+      out += policy === "terminal" ? "\n" : "\r\n"
+    } else if (policy === "terminal" && c === 0x07) {
+      out += "\x07"
     } else if (c === 0x09) {
       out += "\t"
-    } else if (policy === "screen" && (c === 0x0d || c === 0x08)) {
+    } else if ((policy === "screen" || policy === "terminal") && (c === 0x0d || c === 0x08)) {
       out += data.charAt(i)
     } else if (c >= 0x20 && c !== 0x7f && !(c >= 0x80 && c <= 0x9f)) {
       out += data.charAt(i)
@@ -130,6 +139,25 @@ function isScreenSafe(s: string, start: number, end: number): boolean {
   const [, params = "", final = ""] = m
   if (final === "h" || final === "l") return params.split(";").every((p) => SCREEN_MODES.has(p.startsWith("?") ? p : "?" + p) && params.startsWith("?"))
   return !params.startsWith("?") && SCREEN_FINALS.includes(final)
+}
+
+/** Private modes a terminal in the terminal may set: application cursor, blink, bracketed paste, and mouse reports. */
+const TERMINAL_MODES = new Set(["?1", "?12", "?2004", "?1000", "?1002", "?1003", "?1006"])
+
+/** What a terminal in the terminal sends beyond a full-screen program: modes, keypad, charsets, cursor shape, tab stops. */
+function isTerminalSafe(s: string, start: number, end: number): boolean {
+  const seq = normalizeSgr(s.slice(start, end))
+  // Keypad application and normal, index, next line, tab set, and the G0 and G1 charsets.
+  if (/^\x1b[=>DEH]$/.test(seq) || /^\x1b[()][0AB]$/.test(seq)) return true
+  // Soft reset (DECSTR): margins, origin mode, and modes back to their defaults.
+  if (seq === "\x1b[!p") return true
+  // Cursor shape (DECSCUSR) and tab clear.
+  if (/^\x1b\[[0-6]? q$/.test(seq) || /^\x1b\[[03]?g$/.test(seq)) return true
+  const m = /^\x1b\[([?]?[0-9;]*)([hl])$/.exec(seq)
+  if (!m) return false
+  const params = m[1] ?? ""
+  if (params === "4") return true // insert mode
+  return params.startsWith("?") && params.slice(1).split(";").every((p) => TERMINAL_MODES.has("?" + p) || SCREEN_MODES.has("?" + p))
 }
 
 function normalizeSgr(seq: string): string {

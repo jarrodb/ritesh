@@ -43,9 +43,10 @@ type Command struct {
 	// run. Nil: every principal.
 	Visible func(Principal) bool
 
-	// AllKeys says that on the alternate screen every key, ^C included, is
-	// the command's input: the client sends ^C as a byte, not an interrupt.
-	// For a command that is a terminal itself, such as ssh.
+	// AllKeys says the command is a terminal itself, such as ssh: with
+	// term.screen the client gives it every key, ^C included, from its start
+	// (^C as a byte, not an interrupt) and draws its output on its own
+	// buffers, passing its switches to and from the alternate screen through.
 	AllKeys bool
 }
 
