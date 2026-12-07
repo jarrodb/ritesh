@@ -149,6 +149,8 @@ function isTerminalSafe(s: string, start: number, end: number): boolean {
   const seq = normalizeSgr(s.slice(start, end))
   // Keypad application and normal, index, next line, tab set, and the G0 and G1 charsets.
   if (/^\x1b[=>DEH]$/.test(seq) || /^\x1b[()][0AB]$/.test(seq)) return true
+  // Soft reset (DECSTR): margins, origin mode, and modes back to their defaults.
+  if (seq === "\x1b[!p") return true
   // Cursor shape (DECSCUSR) and tab clear.
   if (/^\x1b\[[0-6]? q$/.test(seq) || /^\x1b\[[03]?g$/.test(seq)) return true
   const m = /^\x1b\[([?]?[0-9;]*)([hl])$/.exec(seq)
