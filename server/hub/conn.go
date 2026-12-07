@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math/big"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -36,6 +37,9 @@ type sensor struct {
 	tenant   string
 	tools    map[string]string
 	version  string
+	// sessionsOn: the sensor listed session/1, and runs programs.
+	sessionsOn bool
+	programs   []string
 
 	mu     sync.Mutex // guards sess's sending side, caps, why, runs, nextID
 	sess   *link.Session
@@ -43,6 +47,9 @@ type sensor struct {
 	why    map[string]string
 	runs   map[uint64]*pending
 	nextID uint64
+	// terms are the sensor's sessions, by id; nextAtt numbers attachments.
+	terms   map[string]*hubSession
+	nextAtt uint64
 
 	closeOnce sync.Once
 	gone      chan struct{}
@@ -101,7 +108,7 @@ func (s *sensor) listing() Sensor {
 		caps = []string{}
 	}
 	return Sensor{Name: s.name, Tenant: s.tenant, Location: s.location, Network: s.network, Public: s.tenant == Public,
-		Capabilities: caps, Why: s.why, Commands: s.tools, Version: s.version, Online: true, Proved: true}
+		Capabilities: caps, Why: s.why, Commands: s.tools, Programs: s.programs, Version: s.version, Online: true, Proved: true}
 }
 
 // send signs and writes one frame.
@@ -154,7 +161,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ws.SetReadLimit(preAuthBytes)
-	s := &sensor{h: h, ws: ws, conn: link.Nonce(16), admit: make(chan Enrolled, 1), runs: map[uint64]*pending{},
+	s := &sensor{h: h, ws: ws, conn: link.Nonce(16), admit: make(chan Enrolled, 1), runs: map[uint64]*pending{}, terms: map[string]*hubSession{},
 		gone: make(chan struct{}), frames: make(chan []byte)}
 	defer s.close("done")
 	ctx := r.Context()
@@ -209,6 +216,10 @@ func (h *Hub) handshake(ctx context.Context, s *sensor) (Enrolled, error) {
 	s.key, s.fp = key, link.Fingerprint(key)
 	s.sess = link.NewSession(s.conn, h.o.Key, []ed25519.PublicKey{key}, 1)
 	s.tools, s.caps, s.why, s.version = hello.Tools, hello.Caps, hello.Why, hello.Version
+	s.sessionsOn = slices.Contains(hello.Features, link.FeatureSession) && len(hello.Programs) > 0
+	if s.sessionsOn {
+		s.programs = hello.Programs
+	}
 
 	var known Enrolled
 	var ok bool
@@ -300,7 +311,11 @@ func verifyHello(data []byte, conn, nonce, origin string) (link.Hello, ed25519.P
 // the same key.
 func (h *Hub) goLive(ctx context.Context, s *sensor, e Enrolled) bool {
 	s.name, s.location, s.network, s.tenant = e.Name, e.Location, e.Network, e.tenant()
-	if err := s.send(ctx, link.TypeReady, link.Ready{Name: e.Name}); err != nil {
+	ready := link.Ready{Name: e.Name}
+	if s.sessionsOn {
+		ready.Features = []string{link.FeatureSession}
+	}
+	if err := s.send(ctx, link.TypeReady, ready); err != nil {
 		return false
 	}
 	return h.do(ctx, func(st *state) {
@@ -331,6 +346,7 @@ func (h *Hub) goAway(s *sensor) {
 		delete(s.runs, id)
 		close(p.events)
 	}
+	s.endSessionsLocked()
 }
 
 func (h *Hub) ping(ctx context.Context, s *sensor) {
@@ -407,6 +423,9 @@ func (h *Hub) frame(s *sensor, data []byte) error {
 		}
 		s.caps, s.why = c.Caps, c.Why
 	default:
+		if s.sessionsOn {
+			return s.sessionFrame(f)
+		}
 		return fmt.Errorf("unexpected %s", f.Type)
 	}
 	return nil

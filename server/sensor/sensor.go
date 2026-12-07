@@ -70,6 +70,14 @@ type Options struct {
 	// key (its fingerprint), after the code is printed: the host's words.
 	HowToApprove func(code, key string) string
 	Log          *slog.Logger
+	// Programs are the interactive programs the hub may open sessions of,
+	// by name. Sessions belong to the sensor: they run on across hub
+	// connections, detached, and are attached again over the next one.
+	Programs map[string]Starter
+	// MaxSessions bounds the sessions at once; zero is 16.
+	MaxSessions int
+	// SessionIdle ends a session detached this long; zero is 24 hours.
+	SessionIdle time.Duration
 }
 
 // LoadKey reads the key at path, or makes one there (mode 0600) when there
@@ -135,10 +143,14 @@ func Run(ctx context.Context, o Options) error {
 	go proveLoop(ctx, o, pr)
 	_, _ = fmt.Fprintf(o.Out, "sensor %s, key %s\n", o.Version, link.Fingerprint(o.Key.Public().(ed25519.PublicKey)))
 
+	var terms *sessions
+	if len(o.Programs) > 0 {
+		terms = newSessions(ctx, o)
+	}
 	wait := backoffFloor
 	for ctx.Err() == nil {
 		start := time.Now()
-		err := session(ctx, o, endpoint, pr)
+		err := session(ctx, o, endpoint, pr, terms)
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -248,6 +260,8 @@ type conn struct {
 	sent     []string          // the capabilities the hub last heard
 	sentWhy  map[string]string // and why the others failed
 	watching bool              // watchCaps runs, from the first ready
+	terms    *sessions         // nil without programs
+	termsOn  bool              // the hub speaks session/1: set by the reader
 }
 
 func (c *conn) send(ctx context.Context, typ string, body any) error {
@@ -263,7 +277,7 @@ func (c *conn) send(ctx context.Context, typ string, body any) error {
 }
 
 // session runs one connection: challenge, hello, then the hub's frames.
-func session(ctx context.Context, o Options, endpoint string, pr *proved) error {
+func session(ctx context.Context, o Options, endpoint string, pr *proved, terms *sessions) error {
 	dctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	ws, _, err := websocket.Dial(dctx, endpoint, nil)
 	cancel()
@@ -281,12 +295,16 @@ func session(ctx context.Context, o Options, endpoint string, pr *proved) error 
 	if err := json.Unmarshal(data, &ch); err != nil || ch.Type != "challenge" || ch.Conn == "" || ch.Nonce == "" {
 		return errors.New("not a challenge")
 	}
-	c := &conn{o: o, pr: pr, ws: ws, sess: link.NewSession(ch.Conn, o.Key, o.HubKeys, 0), runs: map[uint64]context.CancelFunc{}}
+	c := &conn{o: o, pr: pr, ws: ws, sess: link.NewSession(ch.Conn, o.Key, o.HubKeys, 0), runs: map[uint64]context.CancelFunc{}, terms: terms}
 	caps, why := pr.get()
 	c.sent, c.sentWhy = caps, why
 	hello := link.Hello{Nonce: ch.Nonce, Origin: strings.TrimSuffix(o.Hub, "/"), Key: link.EncodeKey(o.Key.Public().(ed25519.PublicKey)),
 		Version: o.Version, Tools: Hashes(o.Registry), Caps: caps, Why: why,
 		Join: o.Join, Name: o.Name, Location: o.Location, Network: o.Network}
+	if terms != nil {
+		hello.Features, hello.Programs = []string{link.FeatureSession}, terms.names()
+		defer terms.disconnected(c)
+	}
 	if err := c.send(ctx, link.TypeHello, hello); err != nil {
 		return err
 	}
@@ -335,6 +353,10 @@ func (c *conn) frame(ctx context.Context, f link.Frame) error {
 			c.watching = true
 			go c.watchCaps(ctx)
 		}
+		if c.terms != nil && !c.termsOn && slices.Contains(r.Features, link.FeatureSession) {
+			c.termsOn = true
+			c.terms.connected(ctx, c)
+		}
 	case link.TypeRun:
 		r, err := link.Decode[link.Run](f)
 		if err != nil {
@@ -352,6 +374,9 @@ func (c *conn) frame(ctx context.Context, f link.Frame) error {
 		}
 		c.mu.Unlock()
 	default:
+		if c.termsOn {
+			return c.terms.frame(ctx, c, f)
+		}
 		return fmt.Errorf("unexpected %s", f.Type)
 	}
 	return nil
