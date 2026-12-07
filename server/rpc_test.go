@@ -158,7 +158,7 @@ func TestHelloResult(t *testing.T) {
 			},
 			Subcommands: map[string]Subcommand{"devices": {Summary: "list devices", Usage: "mdm devices [--tag t]"}},
 		})
-		s.Command(Command{Name: "alpha", Run: run})
+		s.Command(Command{Name: "alpha", Run: run, AllKeys: true})
 	})
 	_, hello := h.connect()
 
@@ -175,7 +175,7 @@ func TestHelloResult(t *testing.T) {
 				},
 				"subcommands": msg{"devices": msg{"summary": "list devices", "usage": "mdm devices [--tag t]"}},
 			},
-			msg{"name": "alpha", "summary": "", "usage": ""},
+			msg{"name": "alpha", "summary": "", "usage": "", "allKeys": true},
 		},
 		"capabilities": []any{},
 		"motd":         "welcome to the sandbox",

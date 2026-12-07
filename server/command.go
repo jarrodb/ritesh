@@ -42,6 +42,11 @@ type Command struct {
 	// command is left out of rite.hello and completion and is not found when
 	// run. Nil: every principal.
 	Visible func(Principal) bool
+
+	// AllKeys says that on the alternate screen every key, ^C included, is
+	// the command's input: the client sends ^C as a byte, not an interrupt.
+	// For a command that is a terminal itself, such as ssh.
+	AllKeys bool
 }
 
 func (c *Command) visibleTo(p Principal) bool {
@@ -198,11 +203,12 @@ type commandInfo struct {
 	Input       json.RawMessage       `json:"inputSchema,omitempty"`
 	Output      json.RawMessage       `json:"outputSchema,omitempty"`
 	Event       json.RawMessage       `json:"eventSchema,omitempty"`
+	AllKeys     bool                  `json:"allKeys,omitempty"`
 }
 
 // info is c as rite.hello reports it, with its schemas when schemas is set.
 func (c *Command) info(schemas bool) commandInfo {
-	i := commandInfo{Name: c.Name, Summary: c.Summary, Usage: c.Usage, Flags: c.Flags, Subcommands: c.Subcommands}
+	i := commandInfo{Name: c.Name, Summary: c.Summary, Usage: c.Usage, Flags: c.Flags, Subcommands: c.Subcommands, AllKeys: c.AllKeys}
 	if schemas && c.Schemas != nil {
 		i.Input, i.Output, i.Event = c.Schemas.Input, c.Schemas.Output, c.Schemas.Event
 	}

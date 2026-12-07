@@ -31,7 +31,7 @@ The first message is the `rite.hello` request. Until it succeeds the server acce
 
 Params: `protocol` (`"rite.1"`), `version` (client version), `token`, optional `session` (to resume), `tty` (`cols`, `rows`), `capabilities` (strings).
 
-Result: `session`, `resumed`, `commands` (descriptors: `name`, `summary`, `usage`, optional `flags`, `subcommands`, `inputSchema`, `outputSchema`, `eventSchema`), `limits` (`maxMessageBytes`, `maxProcs`, `maxOutputBytes`, `idleSeconds`), `capabilities`, optional `motd`.
+Result: `session`, `resumed`, `commands` (descriptors: `name`, `summary`, `usage`, optional `flags`, `subcommands`, `inputSchema`, `outputSchema`, `eventSchema`, `allKeys`: on the alternate screen ^C is the command's input, not an interrupt), `limits` (`maxMessageBytes`, `maxProcs`, `maxOutputBytes`, `idleSeconds`), `capabilities`, optional `motd`.
 
 - The token comes from a host callback, called on every connection attempt. The server never logs it.
 - A session id is 128 random bits, bound to the principal that authenticated it, valid for 10 minutes after a disconnect.

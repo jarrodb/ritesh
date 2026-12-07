@@ -427,6 +427,19 @@ describe("full screen", () => {
     expect(fake.press("x")).toBe(false)
   })
 
+  it("sends ^C as a key to a command that takes all keys", async () => {
+    const { client, socket } = await connected({ screen: true }, { allKeys: ["wait"] })
+    const { fake, exit, pid } = await start(client, socket, { argv: ["wait"], tty, stdio: both })
+    socket.receive(note("proc.stdout", { pid, data: "\x1b[?1049h" }))
+    await until(() => (fake.press("") ? true : undefined), "the keys")
+    fake.press("\x03")
+    const keyed = await socket.take()
+    expect([methodOf(keyed), paramsOf(keyed)]).toEqual(["proc.stdin", { pid, data: "\x03" }])
+    socket.receive(note("proc.stdout", { pid, data: "\x1b[?1049l" }))
+    socket.receive(note("proc.exit", { pid, code: 0 }))
+    expect(await exit).toBe(0)
+  })
+
   it("splits a paste into messages that fit, and ends stdin after the screen", async () => {
     const { client, socket } = await connected({ screen: true }, { limits: { maxMessageBytes: 1024 } })
     const { fake, exit, pid } = await start(client, socket, { argv: ["top"], tty, stdio: both })

@@ -201,6 +201,8 @@ export const world = JSON.parse(readFileSync(join(PROTOCOL_DIR, "world.json"), "
 export interface HelloOverrides {
   session?: string
   limits?: Partial<World["limits"]>
+  /** Commands whose descriptors say allKeys. */
+  allKeys?: string[]
 }
 
 /** The rite.hello result the conformance server gives for protocol/world.json. */
@@ -208,7 +210,9 @@ export function helloResult(overrides: HelloOverrides = {}): Record<string, unkn
   return {
     session: overrides.session ?? "session-1",
     resumed: false,
-    commands: world.commands.map(({ name, summary, usage, flags }) => ({ name, summary, usage, ...(flags ? { flags } : {}) })),
+    commands: world.commands.map(({ name, summary, usage, flags }) => ({
+      name, summary, usage, ...(flags ? { flags } : {}), ...(overrides.allKeys?.includes(name) ? { allKeys: true } : {}),
+    })),
     limits: { ...world.limits, ...overrides.limits },
     capabilities: [],
   }
