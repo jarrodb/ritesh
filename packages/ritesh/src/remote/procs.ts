@@ -34,10 +34,15 @@ export interface ProcsConfig {
 /** A program switching to and from the alternate screen. */
 const SCREEN_ON = /\x1b\[\?(?:1049|1047|47)h/
 const SCREEN_OFF = /\x1b\[\?(?:1049|1047|47)l/
+const SWITCH = /\x1b\[\?(?:1049|1047|47)[hl]/
 /* eslint-enable no-control-regex */
 const SWITCHES = ["1049", "1047", "47"].flatMap((m) => [`\x1b[?${m}h`, `\x1b[?${m}l`])
 /** What the client writes to leave the screen whatever state it was left in. */
 const SCREEN_RESTORE = "\x1b[0m\x1b[?25h\x1b[?7h\x1b[r\x1b[?1049l"
+/** What the client writes after a terminal command that ended on the main buffer. */
+const TERMINAL_RESTORE = "\x1b[0m\x1b[?25h\x1b[?7h\x1b7\x1b[r\x1b8"
+/** The modes a terminal command may leave on, turned off when it ends. */
+const TERMINAL_MODES_OFF = "\x1b[?1l\x1b>\x1b[?12l\x1b[?2004l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[4l\x1b(B\x1b)B\x1b[0 q"
 /** Whether text may be the start of a switch the next chunk finishes. */
 function switchPrefix(text: string): boolean {
   return SWITCHES.some((sw) => sw.length > text.length && sw.startsWith(text))
@@ -69,6 +74,15 @@ interface Running {
   releaseKeys: (() => void) | undefined
   /** The command's name, as run. */
   name: string
+  /**
+   * The command is a terminal itself (allKeys, its stdin and stdout this
+   * terminal, and the terminal draws): it takes the keys from its start and
+   * draws on this terminal's buffers, its switches to and from the alternate
+   * screen passed through, until it ends.
+   */
+  terminal: boolean
+  /** A terminal command left the alternate screen on. */
+  alt: boolean
   /** Stdin is the raw keys now, not lines: no eof is sent for it. */
   rawKeys: boolean
 }
@@ -155,6 +169,8 @@ export class RemoteProcs implements CommandSource {
     const done = new Promise<number>((res) => { resolve = res })
     const entry: Running = {
       pid, name, proc, done, resolve,
+      terminal: false,
+      alt: false,
       tail: Promise.resolve(),
       ended: false,
       broken: false,
@@ -173,6 +189,7 @@ export class RemoteProcs implements CommandSource {
     }
     // Registered before the request leaves: output may follow the result in the same turn.
     this.running.set(pid, entry)
+    entry.terminal = this.allKeys(name) && this.canDraw(entry) && proc.stdio.stdin === "tty"
     if (proc.tty) this.syncTty(proc.tty)
     const params: StartParams = {
       pid,
@@ -183,7 +200,13 @@ export class RemoteProcs implements CommandSource {
     }
     proc.signal.addEventListener("abort", entry.onAbort, { once: true })
     link.request("proc.start", params).then(
-      () => { void this.pump(entry) },
+      () => {
+        if (!entry.terminal) {
+          void this.pump(entry)
+          return
+        }
+        entry.tail = entry.tail.then(() => this.enterTerminal(entry)).catch(() => undefined)
+      },
       (error: unknown) => { this.startFailed(entry, name, error) },
     )
     return done
@@ -276,6 +299,10 @@ export class RemoteProcs implements CommandSource {
   private async screenOutput(entry: Running, chunk: string): Promise<void> {
     // Output that came before the exit is still drawn: end() flushes it.
     if (!entry.proc.tty) return
+    if (entry.terminal) {
+      await this.terminalOutput(entry, chunk)
+      return
+    }
     let data = entry.held + chunk
     entry.held = ""
     for (;;) {
@@ -302,18 +329,47 @@ export class RemoteProcs implements CommandSource {
     else await entry.proc.out(data)
   }
 
+  /** A terminal command's output: drawn, with its screen switches passed to the terminal. */
+  private async terminalOutput(entry: Running, chunk: string): Promise<void> {
+    await this.enterTerminal(entry)
+    const tty = entry.proc.tty
+    if (!tty) return
+    let data = entry.held + chunk
+    entry.held = ""
+    for (;;) {
+      const sw = SWITCH.exec(data)
+      if (!sw) break
+      await this.draw(entry, data.slice(0, sw.index))
+      await tty.raw(sw[0])
+      entry.alt = sw[0].endsWith("h")
+      data = data.slice(sw.index + sw[0].length)
+    }
+    const esc = data.lastIndexOf("\x1b")
+    if (esc >= 0 && switchPrefix(data.slice(esc))) {
+      entry.held = data.slice(esc)
+      data = data.slice(0, esc)
+    }
+    await this.draw(entry, data)
+  }
+
+  /** A terminal command takes the keys and draws, once, on the buffer it is on. */
+  private async enterTerminal(entry: Running): Promise<void> {
+    if (entry.screen || entry.ended) return
+    await this.enterScreen(entry, false)
+  }
+
   private async draw(entry: Running, data: string): Promise<void> {
     if (data === "") return
-    entry.draw ??= entry.proc.tty?.screen?.()
+    entry.draw ??= entry.proc.tty?.screen?.(entry.terminal ? "terminal" : "screen")
     await entry.draw?.(data)
   }
 
-  private async enterScreen(entry: Running): Promise<void> {
+  private async enterScreen(entry: Running, alternate = true): Promise<void> {
     const tty = entry.proc.tty
     if (!tty) return
     entry.screen = true
-    entry.draw = tty.screen?.()
-    await tty.raw("\x1b[?1049h")
+    entry.draw = tty.screen?.(entry.terminal ? "terminal" : "screen")
+    if (alternate) await tty.raw("\x1b[?1049h")
     if (entry.proc.stdio.stdin !== "tty" || !tty.keys || entry.releaseKeys) return
     // Stdin becomes the keys: the line being read for it is given up first.
     entry.rawKeys = true
@@ -353,7 +409,9 @@ export class RemoteProcs implements CommandSource {
     const held = entry.releaseKeys !== undefined
     entry.releaseKeys?.()
     entry.releaseKeys = undefined
-    if (tty) await tty.raw(SCREEN_RESTORE)
+    // A terminal command's modes go off; on the main buffer, what it drew stays.
+    if (tty && entry.terminal) await tty.raw(TERMINAL_MODES_OFF + (entry.alt ? SCREEN_RESTORE : TERMINAL_RESTORE))
+    else if (tty) await tty.raw(SCREEN_RESTORE)
     // The line read stdin had was given up for the keys and cannot come
     // back: stdin ends, so a read for a line after the screen is not left
     // waiting.

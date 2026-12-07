@@ -109,3 +109,13 @@ describe("the screen policy", () => {
     }
   })
 })
+
+describe("the terminal policy", () => {
+  it("keeps what a terminal in the terminal sends and still drops queries, strings, and screen switches", () => {
+    const keep = "a\nb\x07\x1b[H\x1b[1;31mx\x1b[0m\x1b[?1h\x1b=\x1b[?2004h\x1b[?1000;1006h\x1b[?1002l\x1b[2 q\x1b[4h\x1b(0q\x1b(B\x1bM\x1bD\x1bH\x1b[3g"
+    expect(filterOutput(keep, "terminal")).toBe(keep)
+    for (const drop of ["\x1b]0;title\x07", "\x1b]52;c;cGFzdGU=\x07", "\x1b[6n", "\x1b[c", "\x1b[>c", "\x1b[14t", "\x1bP+q\x1b\\", "\x1b[?1049h", "\x1b[?47l", "\x1b[?1;1049h", "\x1b[?1004h", "\x1b[?9h"]) {
+      expect(filterOutput("a" + drop + "b", "terminal")).toBe("ab")
+    }
+  })
+})

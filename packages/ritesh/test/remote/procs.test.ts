@@ -440,6 +440,39 @@ describe("full screen", () => {
     expect(await exit).toBe(0)
   })
 
+  it("runs a command that takes all keys as a terminal: keys from its start, its screen switches passed through", async () => {
+    const { client, socket } = await connected({ screen: true }, { allKeys: ["wait"] })
+    const { fake, exit, pid } = await start(client, socket, { argv: ["wait"], tty, stdio: both })
+    // The keys are its from the start, with no switch of this terminal's own.
+    await until(() => (fake.press("") ? true : undefined), "the keys")
+    expect(fake.raw).toEqual([])
+    fake.press("ls\r")
+    expect(paramsOf(await socket.take())).toEqual({ pid, data: "ls\r" })
+    // Its shell draws on the main buffer, "\n" as it is; its editor's switches reach the terminal.
+    socket.receive(note("proc.stdout", { pid, data: "a\r\nb\n\x1b[?1h\x1b[?2004h\x1b[6n\x1b[?10" }))
+    socket.receive(note("proc.stdout", { pid, data: "49hvim\x1b[?1049l$ " }))
+    await until(() => (fake.raw.includes("$ ") ? true : undefined), "the prompt")
+    expect(fake.raw).toEqual(["a\r\nb\n\x1b[?1h\x1b[?2004h", "\x1b[?1049h", "vim", "\x1b[?1049l", "$ "])
+    socket.receive(note("proc.exit", { pid, code: 0 }))
+    expect(await exit).toBe(0)
+    // Its modes go off, and what it drew stays: no switch back.
+    const last = fake.raw.at(-1) ?? ""
+    expect(last).toContain("\x1b[?1l")
+    expect(last).toContain("\x1b[?2004l")
+    expect(last).not.toContain("\x1b[?1049l")
+    expect(fake.press("x")).toBe(false)
+  })
+
+  it("leaves the alternate screen a terminal command ended on", async () => {
+    const { client, socket } = await connected({ screen: true }, { allKeys: ["wait"] })
+    const { fake, exit, pid } = await start(client, socket, { argv: ["wait"], tty, stdio: both })
+    await until(() => (fake.press("") ? true : undefined), "the keys")
+    socket.receive(note("proc.stdout", { pid, data: "\x1b[?1049hvim" }))
+    socket.receive(note("proc.exit", { pid, code: 1 }))
+    expect(await exit).toBe(1)
+    expect(fake.raw.at(-1)).toContain("\x1b[?1049l")
+  })
+
   it("splits a paste into messages that fit, and ends stdin after the screen", async () => {
     const { client, socket } = await connected({ screen: true }, { limits: { maxMessageBytes: 1024 } })
     const { fake, exit, pid } = await start(client, socket, { argv: ["top"], tty, stdio: both })

@@ -270,9 +270,11 @@ export interface Tty {
   /**
    * A writer for a remote command drawing on the alternate screen: output
    * filtered as "screen" (cursor movement and erase pass; OSC, DCS, and
-   * queries do not), keeping a sequence split across writes.
+   * queries do not), keeping a sequence split across writes. "terminal"
+   * is for a command that is a terminal itself (allKeys): "\n" as sent,
+   * the bell, and the modes, keypad, and charsets ssh's programs use.
    */
-  screen?(): (data: string) => Promise<void>
+  screen?(policy?: "screen" | "terminal"): (data: string) => Promise<void>
   /**
    * Raw input for full-screen commands: every key, paste, and IME commit goes
    * to `listener` as xterm encodes it (VT sequences, possibly several keys per
@@ -501,7 +503,7 @@ export interface Completion {
 
 // ---------------------------------------------------------------- terminal
 
-export type OutputPolicy = "plain" | "sgr" | "screen" | "raw"
+export type OutputPolicy = "plain" | "sgr" | "screen" | "terminal" | "raw"
 
 export interface TermSize {
   cols: number
