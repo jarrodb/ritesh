@@ -149,7 +149,8 @@ type TTY struct {
 	// term.screen and stdout is its terminal. It switches to the alternate
 	// screen (ESC [ ? 1049 h) to start, and back to end; there it may move
 	// the cursor and erase, and, when Stdin is the terminal too, it reads the
-	// keys from Stdin as the terminal encodes them. ^C is still a signal.
+	// keys from Stdin as the terminal encodes them. ^C is still a signal,
+	// unless the command takes all keys (Command.AllKeys).
 	Screen bool
 }
 
@@ -182,6 +183,28 @@ func (p *Proc) Size() (cols, rows int) {
 		return p.TTY.Cols, p.TTY.Rows
 	}
 	return p.sess.size()
+}
+
+// Resized returns a channel closed at the client's next resize. Take it,
+// then read Size, then wait on it, so no resize is missed:
+//
+//	for {
+//		next := p.Resized()
+//		cols, rows := p.Size()
+//		// apply cols, rows
+//		select {
+//		case <-next:
+//		case <-ctx.Done():
+//			return
+//		}
+//	}
+//
+// Without a session it is never closed.
+func (p *Proc) Resized() <-chan struct{} {
+	if p.sess == nil {
+		return make(chan struct{})
+	}
+	return p.sess.nextResize()
 }
 
 type principalKey struct{}

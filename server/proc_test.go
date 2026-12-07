@@ -829,3 +829,40 @@ func TestScreenCapability(t *testing.T) {
 		}
 	}
 }
+
+// TestProcHearsResizes covers Resized: a command waiting on it sees each
+// resize without reading stdin.
+func TestProcHearsResizes(t *testing.T) {
+	h := newHarness(t, nil, func(s *Server) {
+		s.Command(Command{Name: "watch", Run: func(ctx context.Context, p *Proc) int {
+			for {
+				next := p.Resized()
+				cols, rows := p.Size()
+				_, _ = fmt.Fprintf(p.Stdout, "size=%dx%d\n", cols, rows)
+				select {
+				case <-next:
+				case <-ctx.Done():
+					return 130
+				}
+			}
+		}})
+	})
+	c := h.dial(nil)
+	hello := helloParamsFor(testToken, "")
+	hello["tty"] = msg{"cols": 80, "rows": 24}
+	c.call("rite.hello", hello)
+	c.call("proc.start", msg{"pid": 1, "argv": []string{"watch"}, "cwd": "", "env": msg{},
+		"stdio": msg{"stdin": "tty", "stdout": "tty", "stderr": "tty"}})
+	for _, want := range []string{"size=80x24\n", "size=100x30\n", "size=120x40\n"} {
+		if want != "size=80x24\n" {
+			var cols, rows int
+			_, _ = fmt.Sscanf(want, "size=%dx%d", &cols, &rows)
+			c.notify("tty.resize", msg{"cols": cols, "rows": rows})
+		}
+		if p := c.notification(methodStdout); p["data"] != want {
+			t.Fatalf("got %q, want %q", p["data"], want)
+		}
+	}
+	c.notify("proc.signal", msg{"pid": 1, "signal": "INT"})
+	c.notification(methodExit)
+}
