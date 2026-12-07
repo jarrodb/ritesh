@@ -79,6 +79,7 @@ function parseCommand(value: unknown): CommandInfo | undefined {
   }
   const schemas = parseSchemas(value)
   if (schemas) info.schemas = schemas
+  if (value.allKeys === true) info.allKeys = true
   return info
 }
 

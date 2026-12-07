@@ -95,6 +95,9 @@ type session struct {
 	running atomic.Int64
 	cols    atomic.Int64
 	rows    atomic.Int64
+	// resizeMu guards resized, closed and replaced at each resize.
+	resizeMu sync.Mutex
+	resized  chan struct{}
 
 	// Guarded by store.mu.
 	conn    *conn
@@ -104,6 +107,22 @@ type session struct {
 func (s *session) setSize(cols, rows int64) {
 	s.cols.Store(cols)
 	s.rows.Store(rows)
+	s.resizeMu.Lock()
+	defer s.resizeMu.Unlock()
+	if s.resized != nil {
+		close(s.resized)
+		s.resized = nil
+	}
+}
+
+// nextResize is closed at the next setSize.
+func (s *session) nextResize() <-chan struct{} {
+	s.resizeMu.Lock()
+	defer s.resizeMu.Unlock()
+	if s.resized == nil {
+		s.resized = make(chan struct{})
+	}
+	return s.resized
 }
 
 func (s *session) size() (cols, rows int) {

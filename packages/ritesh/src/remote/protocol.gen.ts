@@ -355,6 +355,10 @@ export interface HelloResult {
     eventSchema?: {
       [k: string]: unknown
     }
+    /**
+     * On the alternate screen every key, ^C included, goes to the command as input; the client does not interrupt it
+     */
+    allKeys?: boolean
     [k: string]: unknown
   }[]
   limits: {

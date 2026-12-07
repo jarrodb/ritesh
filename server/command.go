@@ -42,6 +42,11 @@ type Command struct {
 	// command is left out of rite.hello and completion and is not found when
 	// run. Nil: every principal.
 	Visible func(Principal) bool
+
+	// AllKeys says that on the alternate screen every key, ^C included, is
+	// the command's input: the client sends ^C as a byte, not an interrupt.
+	// For a command that is a terminal itself, such as ssh.
+	AllKeys bool
 }
 
 func (c *Command) visibleTo(p Principal) bool {
@@ -144,7 +149,8 @@ type TTY struct {
 	// term.screen and stdout is its terminal. It switches to the alternate
 	// screen (ESC [ ? 1049 h) to start, and back to end; there it may move
 	// the cursor and erase, and, when Stdin is the terminal too, it reads the
-	// keys from Stdin as the terminal encodes them. ^C is still a signal.
+	// keys from Stdin as the terminal encodes them. ^C is still a signal,
+	// unless the command takes all keys (Command.AllKeys).
 	Screen bool
 }
 
@@ -179,6 +185,28 @@ func (p *Proc) Size() (cols, rows int) {
 	return p.sess.size()
 }
 
+// Resized returns a channel closed at the client's next resize. Take it,
+// then read Size, then wait on it, so no resize is missed:
+//
+//	for {
+//		next := p.Resized()
+//		cols, rows := p.Size()
+//		// apply cols, rows
+//		select {
+//		case <-next:
+//		case <-ctx.Done():
+//			return
+//		}
+//	}
+//
+// Without a session it is never closed.
+func (p *Proc) Resized() <-chan struct{} {
+	if p.sess == nil {
+		return make(chan struct{})
+	}
+	return p.sess.nextResize()
+}
+
 type principalKey struct{}
 
 // PrincipalFromContext returns the principal a Run or Complete call is made
@@ -198,11 +226,12 @@ type commandInfo struct {
 	Input       json.RawMessage       `json:"inputSchema,omitempty"`
 	Output      json.RawMessage       `json:"outputSchema,omitempty"`
 	Event       json.RawMessage       `json:"eventSchema,omitempty"`
+	AllKeys     bool                  `json:"allKeys,omitempty"`
 }
 
 // info is c as rite.hello reports it, with its schemas when schemas is set.
 func (c *Command) info(schemas bool) commandInfo {
-	i := commandInfo{Name: c.Name, Summary: c.Summary, Usage: c.Usage, Flags: c.Flags, Subcommands: c.Subcommands}
+	i := commandInfo{Name: c.Name, Summary: c.Summary, Usage: c.Usage, Flags: c.Flags, Subcommands: c.Subcommands, AllKeys: c.AllKeys}
 	if schemas && c.Schemas != nil {
 		i.Input, i.Output, i.Event = c.Schemas.Input, c.Schemas.Output, c.Schemas.Event
 	}

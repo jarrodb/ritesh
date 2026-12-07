@@ -451,6 +451,8 @@ export interface CommandInfo {
   subcommands?: Record<string, { summary: string; usage: string }>
   /** A remote tool command's JSON Schemas, when the remote asked for them (`toolSchemas`). */
   schemas?: ToolSchemas
+  /** A remote command that, on the alternate screen, takes every key as input, ^C included (`allKeys`). */
+  allKeys?: boolean
   builtin: boolean
   remote: boolean
 }

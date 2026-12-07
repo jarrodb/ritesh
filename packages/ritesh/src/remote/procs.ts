@@ -67,6 +67,8 @@ interface Running {
   keyTail: Promise<void>
   /** Gives the keys back; set while the process holds them. */
   releaseKeys: (() => void) | undefined
+  /** The command's name, as run. */
+  name: string
   /** Stdin is the raw keys now, not lines: no eof is sent for it. */
   rawKeys: boolean
 }
@@ -152,7 +154,7 @@ export class RemoteProcs implements CommandSource {
     let resolve: (code: number) => void = () => undefined
     const done = new Promise<number>((res) => { resolve = res })
     const entry: Running = {
-      pid, proc, done, resolve,
+      pid, name, proc, done, resolve,
       tail: Promise.resolve(),
       ended: false,
       broken: false,
@@ -260,6 +262,11 @@ export class RemoteProcs implements CommandSource {
       })
   }
 
+  /** The command takes every key on the screen, ^C included (allKeys in rite.hello). */
+  private allKeys(name: string): boolean {
+    return this.cfg.link.hello?.commands.find((command) => command.name === name)?.allKeys === true
+  }
+
   /** A process may draw full screen: the client offered it, its stdout is this terminal, and the terminal draws. */
   private canDraw(entry: Running): boolean {
     return this.cfg.screen === true && entry.proc.tty?.screen !== undefined && entry.proc.stdio.stdout === "tty"
@@ -322,10 +329,10 @@ export class RemoteProcs implements CommandSource {
     }
   }
 
-  /** A key on the screen goes to the process, as stdin is sent (split to fit a message, waiting on the socket); ^C is still an interrupt. */
+  /** A key on the screen goes to the process, as stdin is sent (split to fit a message, waiting on the socket); ^C is still an interrupt unless the command takes all keys. */
   private key(entry: Running, keys: string): void {
     if (entry.ended || keys === "") return
-    if (keys.includes("\x03")) {
+    if (keys.includes("\x03") && !this.allKeys(entry.name)) {
       this.signal(entry, "INT")
       return
     }

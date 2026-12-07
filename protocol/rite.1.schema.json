@@ -573,6 +573,10 @@
               "eventSchema": {
                 "type": "object",
                 "description": "JSON Schema of each tool event"
+              },
+              "allKeys": {
+                "type": "boolean",
+                "description": "On the alternate screen every key, ^C included, goes to the command as input; the client does not interrupt it"
               }
             },
             "required": [
