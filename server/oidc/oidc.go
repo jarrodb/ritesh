@@ -347,6 +347,9 @@ func (t countingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(body) > maxDocument {
+		return nil, fmt.Errorf("%s: document over %d bytes", r.URL.Redacted(), maxDocument)
+	}
 	resp.Body = io.NopCloser(bytes.NewReader(body))
 	resp.ContentLength = int64(len(body))
 	return resp, nil

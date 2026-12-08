@@ -288,7 +288,7 @@ type termSession struct {
 	started time.Time
 	// prog is set once the program started, under m.mu and mu; nil before.
 	prog Program
-	in   chan []byte
+	in   chan queued
 	stop chan struct{} // closed when the program ended
 
 	// mu guards the emulator and the attachment. Output for an attachment is
@@ -313,7 +313,7 @@ type termSession struct {
 
 func newTermSession(m *sessions, o link.Open) *termSession {
 	s := &termSession{m: m, sid: o.SID, program: o.Program, owner: o.Owner, tenant: o.Tenant, started: m.now(),
-		in: make(chan []byte, inputQueue), stop: make(chan struct{}), cols: o.Cols, rows: o.Rows, modes: map[string]bool{}}
+		in: make(chan queued, inputQueue), stop: make(chan struct{}), cols: o.Cols, rows: o.Rows, modes: map[string]bool{}}
 	s.vt = vt.NewEmulator(o.Cols, o.Rows)
 	// The emulator answers queries into a pipe that blocks its writes until
 	// read. The attached terminal answers them; these are dropped.
@@ -452,7 +452,7 @@ func (s *termSession) input(ctx context.Context, c *conn, att uint64, data []byt
 		return
 	}
 	select {
-	case s.in <- data:
+	case s.in <- queued{conn: c, att: att, data: data}:
 	default:
 		s.mu.Lock()
 		if s.att == att {
@@ -480,11 +480,28 @@ func (s *termSession) resizeLocked(cols, rows int) {
 	_ = s.prog.Resize(cols, rows)
 }
 
+// queued is input waiting for the program, with the attachment that sent
+// it. The hub numbers attachments per connection, so the connection is part
+// of the attachment's identity.
+type queued struct {
+	conn *conn
+	att  uint64
+	data []byte
+}
+
 func (s *termSession) writeInput() {
 	for {
 		select {
-		case data := <-s.in:
-			if _, err := s.prog.Write(data); err != nil {
+		case q := <-s.in:
+			// Keys queued by an attachment since replaced, or by one on an
+			// earlier hub connection, are dropped.
+			s.mu.Lock()
+			current := s.att == q.att && s.attConn == q.conn
+			s.mu.Unlock()
+			if !current {
+				continue
+			}
+			if _, err := s.prog.Write(q.data); err != nil {
 				// A program that takes no more input is ended, not left to
 				// fill the queue.
 				s.closeProg()
