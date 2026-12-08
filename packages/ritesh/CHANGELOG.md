@@ -1,5 +1,11 @@
 # riteshjs
 
+## 0.7.7
+
+### Patch Changes
+
+- Server: ssh through sensors. `server/hop` gives a host `ssh`, `attach`, and `sessions` commands and the sensor's ssh program; sessions run on the sensor, outlive the browser tab, and redraw on attach (hub `Open`/`Attach`/`Sessions`, sensor `Programs`, link session frames offered by feature so older sensors are unaffected). `server/oidc` verifies tokens from trusted issuers. Clients need riteshjs 0.7.6 or later.
+
 ## 0.7.6
 
 ### Patch Changes
