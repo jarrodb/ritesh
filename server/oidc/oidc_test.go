@@ -78,6 +78,10 @@ func newTestIssuer(t *testing.T) *testIssuer {
 	mux.HandleFunc("/maintenance", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("<html>back soon</html>"))
 	})
+	mux.HandleFunc("/huge", func(w http.ResponseWriter, _ *http.Request) {
+		// Valid JSON up to the cut, so only the size says it is broken.
+		_, _ = w.Write([]byte(`{"keys":[],"pad":"` + strings.Repeat("x", maxDocument) + `"}`))
+	})
 	mux.HandleFunc("/moved", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/jwks", http.StatusFound)
 	})
@@ -361,6 +365,31 @@ func TestUnavailable(t *testing.T) {
 		_, err := a.Authenticate(context.Background(), ti.sign("k1", jose.RS256, ti.claims(nil)))
 		if !errors.Is(err, server.ErrUnavailable) {
 			t.Fatalf("err %v, want ErrUnavailable", err)
+		}
+	})
+	t.Run("keys over the size limit", func(t *testing.T) {
+		ti := newTestIssuer(t)
+		a := newAuth(t, ti, ti.config(func(is *Issuer) { is.JWKSURI = ti.srv.URL + "/huge" }))
+		_, err := a.Authenticate(context.Background(), ti.sign("k1", jose.RS256, ti.claims(nil)))
+		if !errors.Is(err, server.ErrUnavailable) {
+			t.Fatalf("err %v, want ErrUnavailable", err)
+		}
+	})
+	t.Run("the transport refuses a document over the size limit", func(t *testing.T) {
+		ti := newTestIssuer(t)
+		var failures failureCount
+		tr := countingTransport{base: ti.srv.Client().Transport, failures: &failures}
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, ti.srv.URL+"/huge", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := tr.RoundTrip(req)
+		if err == nil {
+			_ = resp.Body.Close()
+			t.Fatal("an oversized document came back as a response")
+		}
+		if failures.n.Load() != 1 {
+			t.Errorf("failures %d, want 1", failures.n.Load())
 		}
 	})
 	t.Run("keys are a maintenance page", func(t *testing.T) {
