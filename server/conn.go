@@ -268,7 +268,7 @@ func (c *conn) handshake() bool {
 	cancel()
 	switch {
 	case err == nil:
-	case timedOut || errors.Is(err, errAuthPanic):
+	case timedOut || errors.Is(err, errAuthPanic) || errors.Is(err, ErrUnavailable):
 		c.log.Error("rite authentication failed to answer", slog.Any("error", err))
 		c.close(closeServerError, "authentication unavailable")
 		return false

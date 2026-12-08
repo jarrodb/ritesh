@@ -752,11 +752,13 @@ type sensorOptions struct {
 	Name     string
 	Location string
 	Network  string
+	Programs map[string]sensorpkg.Starter
+	Idle     time.Duration
 }
 
 func runSensor(ctx context.Context, o sensorOptions) {
 	_ = sensorpkg.Run(ctx, sensorpkg.Options{Hub: o.Hub, HubKeys: []ed25519.PublicKey{o.HubKey}, Key: o.Key, Registry: o.Registry,
-		Version: "test", Join: o.Join, Name: o.Name, Location: o.Location, Network: o.Network, Out: o.Out,
+		Version: "test", Join: o.Join, Name: o.Name, Location: o.Location, Network: o.Network, Out: o.Out, Programs: o.Programs, SessionIdle: o.Idle,
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
 }
 

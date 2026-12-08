@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -135,6 +136,8 @@ func testAuth(_ context.Context, token string) (Principal, error) {
 		return Principal{}, nil
 	case "panic":
 		panic("auth backend exploded")
+	case "unavailable":
+		return Principal{}, fmt.Errorf("identity provider: %w", ErrUnavailable)
 	}
 	return Principal{}, errors.New("unknown token")
 }

@@ -64,11 +64,20 @@ type Hello struct {
 	Name     string `json:"name,omitempty"`
 	Location string `json:"location,omitempty"`
 	Network  string `json:"network,omitempty"`
+	// Features lists the frame sets beyond runs the sensor speaks, such as
+	// FeatureSession. Older sensors send none, and a hub sends a sensor no
+	// frame of a set it did not list.
+	Features []string `json:"features,omitempty"`
+	// Programs names the interactive programs the sensor runs in sessions.
+	Programs []string `json:"programs,omitempty"`
 }
 
 // Ready admits the sensor.
 type Ready struct {
 	Name string `json:"name"`
+	// Features lists the frame sets the hub speaks, of those the sensor
+	// listed. A sensor sends no frame of a set the hub did not list.
+	Features []string `json:"features,omitempty"`
 }
 
 // Enroll answers an unknown key.

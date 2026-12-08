@@ -27,7 +27,9 @@ type Sensor struct {
 	Why          map[string]string `json:"why,omitempty"`
 	// Commands are the commands it runs and their schema hashes.
 	Commands map[string]string `json:"commands,omitempty"`
-	Version  string            `json:"version,omitempty"`
+	// Programs are the interactive programs it runs in sessions (Open).
+	Programs []string `json:"programs,omitempty"`
+	Version  string   `json:"version,omitempty"`
 	// Online is false for a sensor enrolled but not connected; Proved is
 	// false until it has reported its capabilities.
 	Online bool `json:"online"`

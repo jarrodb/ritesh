@@ -109,6 +109,9 @@ func TestFirstMessage(t *testing.T) {
 		{"Authenticate panics", func(t *testing.T) []byte {
 			return helloFrame(t, func(p, _ msg) { p["token"] = "panic" })
 		}, closeServerError},
+		{"Authenticate is unavailable", func(t *testing.T) []byte {
+			return helloFrame(t, func(p, _ msg) { p["token"] = "unavailable" })
+		}, closeServerError},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
