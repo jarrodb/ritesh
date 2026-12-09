@@ -37,6 +37,15 @@ type SSHOptions struct {
 	Term string
 	// DialTimeout bounds connecting and logging in; zero is 15 seconds.
 	DialTimeout time.Duration
+	// Prompt lets the server ask the person for a password or answers
+	// (keyboard-interactive) on the session's own terminal, after the
+	// methods Auth returns. Typed answers go to the server only; they are
+	// not echoed, kept, or logged. The session starts at once and logs in
+	// inside it, so a host key or login failure ends it with a message
+	// instead of failing the open; a dial the Allow refuses still fails the
+	// open. LoginTimeout bounds the whole login.
+	Prompt       bool
+	LoginTimeout time.Duration
 }
 
 // SSH returns the sensor program that ssh opens: an ssh client on a
@@ -86,6 +95,9 @@ func SSH(o SSHOptions) sensor.Starter {
 		nc, err := d.DialContext(dctx, "tcp", target)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", target, err)
+		}
+		if o.Prompt {
+			return startLogin(nc, target, in, auth, o, cols, rows), nil
 		}
 		// Logging in and starting the shell have the dial's deadline too.
 		if dl, ok := dctx.Deadline(); ok {
