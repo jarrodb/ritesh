@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -51,7 +52,7 @@ func newSSHServer(t *testing.T, clientKey ssh.PublicKey) *sshServer {
 	}}
 	// pw logs in with a password, ki answers a code; neither has a key.
 	cfg.PasswordCallback = func(c ssh.ConnMetadata, pass []byte) (*ssh.Permissions, error) {
-		if c.User() == "pw" && string(pass) == "s3cret" {
+		if (c.User() == "pw" && string(pass) == "s3cret") || (c.User() == "u8" && string(pass) == "pässwörd") {
 			return nil, nil
 		}
 		return nil, errors.New("no")
@@ -502,11 +503,58 @@ func TestSSHPrompts(t *testing.T) {
 	_, _ = io.WriteString(q.stdin, "\r~.")
 	q.exit(t)
 
+	// Answers pasted at once are each used: the wrong one, then the right.
+	paste := run(ctx, cmds["ssh"], "-p", port, "pw@"+host)
+	paste.see(t, "password: ")
+	_, _ = io.WriteString(paste.stdin, "wrong\rs3cret\r")
+	paste.see(t, "welcome")
+	_, _ = io.WriteString(paste.stdin, "\r~.")
+	paste.exit(t)
+
+	// A UTF-8 password whose bytes come in two writes.
+	u := run(ctx, cmds["ssh"], "-p", port, "u8@"+host)
+	u.see(t, "password: ")
+	pass := []byte("pässwörd\r")
+	_, _ = u.stdin.Write(pass[:2]) // "p" and half of "ä"
+	_, _ = u.stdin.Write(pass[2:])
+	u.see(t, "welcome")
+	_, _ = io.WriteString(u.stdin, "\r~.")
+	u.exit(t)
+
 	// ^C at a prompt ends the session with a message.
 	c := run(ctx, cmds["ssh"], "-p", port, "pw@"+host)
 	c.see(t, "password: ")
 	_, _ = io.WriteString(c.stdin, "\x03")
 	if code := c.exit(t); code == 0 {
 		t.Fatalf("aborted login exited 0: %q", c.out.String())
+	}
+}
+
+// A prompt nobody answers ends at LoginTimeout.
+func TestSSHPromptTimesOut(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	_, clientKey, _ := ed25519.GenerateKey(rand.Reader)
+	clientSigner, _ := ssh.NewSignerFromKey(clientKey)
+	srv := newSSHServer(t, clientSigner.PublicKey())
+	host, port, _ := net.SplitHostPort(srv.addr)
+	start := SSH(SSHOptions{
+		Auth:         func(context.Context, string, string, SSHInput) ([]ssh.AuthMethod, error) { return nil, nil },
+		HostKey:      ssh.FixedHostKey(srv.hostKey),
+		Prompt:       true,
+		LoginTimeout: 200 * time.Millisecond,
+	})
+	portN, _ := strconv.Atoi(port)
+	input, _ := json.Marshal(SSHInput{Host: host, Port: portN, User: "pw"})
+	prog, err := start(ctx, "alice", "tj", input, 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = prog.Close() })
+	out := &buffer{}
+	go func() { _, _ = io.Copy(out, prog) }()
+	code, err := prog.Wait()
+	if code != 255 || !errors.Is(err, errAborted) || !strings.Contains(out.String(), "password: ") {
+		t.Fatalf("code %d err %v out %q", code, err, out.String())
 	}
 }

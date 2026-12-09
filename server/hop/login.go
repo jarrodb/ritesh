@@ -8,21 +8,29 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/ssh"
 )
 
-// errAborted is a prompt the person ended with ^C or ^D.
+// errAborted is a prompt the person ended with ^C or ^D, or let time out.
 var errAborted = errors.New("login aborted")
 
 // loginProgram is an ssh session that logs in on its own terminal: until the
 // shell starts, its output is the prompts and its input the answers; then it
-// is the shell.
+// is the shell. Every key goes through keys, in order: the login reads them
+// while it asks, then forward hands the rest to the shell.
 type loginProgram struct {
 	out  *io.PipeReader
 	pw   *io.PipeWriter
-	keys chan []byte // input until the shell is up
+	keys chan []byte
 	gone chan struct{}
+
+	// Only the login goroutine touches these.
+	pending  []byte // keys read and not yet used
+	lastCR   bool
+	deadline <-chan time.Time
+	aborted  bool
 
 	shell atomic.Pointer[sshProgram]
 	size  atomic.Pointer[[2]int]
@@ -48,10 +56,16 @@ func (p *loginProgram) login(target string, in SSHInput, auth []ssh.AuthMethod, 
 	if timeout <= 0 {
 		timeout = 3 * time.Minute
 	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	p.deadline = timer.C
 	_ = p.nc.SetDeadline(time.Now().Add(timeout))
 	methods := append([]ssh.AuthMethod{}, auth...)
 	methods = append(methods,
 		ssh.RetryableAuthMethod(ssh.KeyboardInteractive(func(name, instruction string, questions []string, echos []bool) ([]string, error) {
+			if p.aborted {
+				return nil, errAborted
+			}
 			for _, line := range []string{name, instruction} {
 				if line != "" {
 					p.say(line + "\r\n")
@@ -69,6 +83,9 @@ func (p *loginProgram) login(target string, in SSHInput, auth []ssh.AuthMethod, 
 			return answers, nil
 		}), 3),
 		ssh.RetryableAuthMethod(ssh.PasswordCallback(func() (string, error) {
+			if p.aborted {
+				return "", errAborted
+			}
 			p.say(fmt.Sprintf("%s@%s's password: ", in.User, in.Host))
 			return p.readLine(false)
 		}), 3),
@@ -76,6 +93,9 @@ func (p *loginProgram) login(target string, in SSHInput, auth []ssh.AuthMethod, 
 	cc, chans, reqs, err := ssh.NewClientConn(p.nc, target, &ssh.ClientConfig{User: in.User, Auth: methods, HostKeyCallback: o.HostKey})
 	if err != nil {
 		_ = p.nc.Close()
+		if p.aborted {
+			err = errAborted
+		}
 		p.fail(fmt.Errorf("%s: %w", target, err))
 		return
 	}
@@ -89,21 +109,38 @@ func (p *loginProgram) login(target string, in SSHInput, auth []ssh.AuthMethod, 
 	}
 	_ = p.nc.SetDeadline(time.Time{})
 	p.shell.Store(sh)
-	// A resize while logging in, and keys typed after the last prompt.
 	if now := *p.size.Load(); now != size {
 		_ = sh.Resize(now[0], now[1])
 	}
-	for drained := false; !drained; {
-		select {
-		case b := <-p.keys:
-			_, _ = sh.Write(b)
-		default:
-			drained = true
-		}
-	}
+	go p.forward(sh)
 	_, _ = io.Copy(p.pw, sh.out)
+	// Forwarding stopped: the shell's own output goroutines must not block
+	// on a pipe nobody reads.
+	_ = sh.out.Close()
 	p.exit, p.err = sh.Wait()
 	_ = p.pw.Close()
+}
+
+// forward hands the shell what the login read and did not use, then every
+// key after it, in order.
+func (p *loginProgram) forward(sh *sshProgram) {
+	if len(p.pending) > 0 {
+		if _, err := sh.Write(p.pending); err != nil {
+			return
+		}
+	}
+	for {
+		select {
+		case b := <-p.keys:
+			if _, err := sh.Write(b); err != nil {
+				return
+			}
+		case <-sh.done:
+			return
+		case <-p.gone:
+			return
+		}
+	}
 }
 
 func (p *loginProgram) fail(err error) {
@@ -114,45 +151,74 @@ func (p *loginProgram) fail(err error) {
 
 func (p *loginProgram) say(s string) { _, _ = io.WriteString(p.pw, s) }
 
-// readLine reads an answer from the keys: Enter ends it, backspace edits,
-// ^U clears, ^C or ^D aborts. Unechoed answers show nothing.
+// abort ends the login for good: the connection closes, so no other method
+// is tried.
+func (p *loginProgram) abort() error {
+	p.aborted = true
+	p.say("\r\n")
+	_ = p.nc.Close()
+	return errAborted
+}
+
+// next is the next key, decoded across the writes it came in.
+func (p *loginProgram) next() (rune, error) {
+	for {
+		if len(p.pending) > 0 && utf8.FullRune(p.pending) {
+			r, n := utf8.DecodeRune(p.pending)
+			p.pending = p.pending[n:]
+			return r, nil
+		}
+		select {
+		case b := <-p.keys:
+			p.pending = append(p.pending, b...)
+		case <-p.gone:
+			return 0, errAborted
+		case <-p.deadline:
+			return 0, errAborted
+		}
+	}
+}
+
+// readLine reads an answer: Enter ends it (CR LF counts once), backspace
+// edits, ^U clears, ^C or ^D aborts the login. Unechoed answers show
+// nothing. Keys after Enter wait for the next prompt or the shell.
 func (p *loginProgram) readLine(echo bool) (string, error) {
 	var line []rune
 	for {
-		var b []byte
-		select {
-		case b = <-p.keys:
-		case <-p.gone:
-			return "", errAborted
+		r, err := p.next()
+		if err != nil {
+			return "", p.abort()
 		}
-		for _, r := range string(b) {
-			switch r {
-			case '\r', '\n':
-				p.say("\r\n")
-				return string(line), nil
-			case 0x03, 0x04:
-				p.say("\r\n")
-				return "", errAborted
-			case 0x7f, 0x08:
-				if len(line) > 0 {
-					line = line[:len(line)-1]
-					if echo {
-						p.say("\b \b")
-					}
-				}
-			case 0x15:
+		if r == '\n' && p.lastCR {
+			p.lastCR = false
+			continue
+		}
+		p.lastCR = r == '\r'
+		switch r {
+		case '\r', '\n':
+			p.say("\r\n")
+			return string(line), nil
+		case 0x03, 0x04:
+			return "", p.abort()
+		case 0x7f, 0x08:
+			if len(line) > 0 {
+				line = line[:len(line)-1]
 				if echo {
-					for range line {
-						p.say("\b \b")
-					}
+					p.say("\b \b")
 				}
-				line = line[:0]
-			default:
-				if r >= 0x20 {
-					line = append(line, r)
-					if echo {
-						p.say(string(r))
-					}
+			}
+		case 0x15:
+			if echo {
+				for range line {
+					p.say("\b \b")
+				}
+			}
+			line = line[:0]
+		default:
+			if r >= 0x20 && r != utf8.RuneError {
+				line = append(line, r)
+				if echo {
+					p.say(string(r))
 				}
 			}
 		}
@@ -161,14 +227,14 @@ func (p *loginProgram) readLine(echo bool) (string, error) {
 
 func (p *loginProgram) Read(b []byte) (int, error) { return p.out.Read(b) }
 
+// Write queues keys in order, for the login or, after it, the shell.
 func (p *loginProgram) Write(b []byte) (int, error) {
-	if sh := p.shell.Load(); sh != nil {
-		return sh.Write(b)
-	}
 	select {
 	case p.keys <- append([]byte(nil), b...):
 		return len(b), nil
 	case <-p.done:
+		return 0, io.ErrClosedPipe
+	case <-p.gone:
 		return 0, io.ErrClosedPipe
 	}
 }
@@ -191,6 +257,7 @@ func (p *loginProgram) Close() error {
 		close(p.gone)
 		if sh := p.shell.Load(); sh != nil {
 			_ = sh.Close()
+			_ = sh.out.Close()
 		}
 		_ = p.nc.Close()
 		_ = p.out.Close()
