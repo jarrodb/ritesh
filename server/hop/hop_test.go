@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -49,6 +50,23 @@ func newSSHServer(t *testing.T, clientKey ssh.PublicKey) *sshServer {
 		}
 		return nil, errors.New("no")
 	}}
+	// pw logs in with a password, ki answers a code; neither has a key.
+	cfg.PasswordCallback = func(c ssh.ConnMetadata, pass []byte) (*ssh.Permissions, error) {
+		if (c.User() == "pw" && string(pass) == "s3cret") || (c.User() == "u8" && string(pass) == "pässwörd") {
+			return nil, nil
+		}
+		return nil, errors.New("no")
+	}
+	cfg.KeyboardInteractiveCallback = func(c ssh.ConnMetadata, ask ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
+		if c.User() != "ki" {
+			return nil, errors.New("no")
+		}
+		got, err := ask("", "one more step", []string{"Code: "}, []bool{false})
+		if err == nil && len(got) == 1 && got[0] == "42" {
+			return nil, nil
+		}
+		return nil, errors.New("no")
+	}
 	cfg.AddHostKey(signer)
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -409,5 +427,134 @@ func TestDrainTakesWhatWaits(t *testing.T) {
 	}
 	if got := len(drain(big, nil)); got != maxBatch {
 		t.Fatalf("batch %d, want %d", got, maxBatch)
+	}
+}
+
+// With Prompt, the server asks on the session's own terminal: a password
+// (one wrong try, then the right one) and a keyboard-interactive code. What
+// is typed is not echoed.
+func TestSSHPrompts(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	log := slog.New(slog.DiscardHandler)
+	_, clientKey, _ := ed25519.GenerateKey(rand.Reader)
+	clientSigner, err := ssh.NewSignerFromKey(clientKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := newSSHServer(t, clientSigner.PublicKey())
+	host, port, _ := net.SplitHostPort(srv.addr)
+	_, hubKey, _ := ed25519.GenerateKey(rand.Reader)
+	hs := httptest.NewServer(nil)
+	t.Cleanup(hs.Close)
+	h := hub.New(hub.Options{Key: hubKey, Origin: hs.URL, Store: hub.NewFileStore(filepath.Join(t.TempDir(), "hub.json")), Log: log})
+	hs.Config.Handler = h
+	go h.Start(ctx)
+	tok, err := h.NewToken(ctx, "tj", 1, time.Hour, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, sensorKey, _ := ed25519.GenerateKey(rand.Reader)
+	go func() {
+		_ = sensor.Run(ctx, sensor.Options{Hub: hs.URL, HubKeys: []ed25519.PublicKey{hubKey.Public().(ed25519.PublicKey)}, Key: sensorKey,
+			Registry: tool.NewRegistry(), Join: tok.Token, Name: "box", Out: io.Discard, Log: log, Version: "test",
+			Programs: map[string]sensor.Starter{SSHProgram: SSH(SSHOptions{
+				Auth: func(context.Context, string, string, SSHInput) ([]ssh.AuthMethod, error) {
+					return []ssh.AuthMethod{ssh.PublicKeys(clientSigner)}, nil
+				},
+				HostKey: ssh.FixedHostKey(srv.hostKey),
+				Prompt:  true,
+			})}})
+	}()
+	waitFor(t, func() bool {
+		s, ok := h.Sensor(ctx, "tj", "box")
+		return ok && s.Online && len(s.Programs) == 1
+	}, func() string { return "sensor box online with ssh" })
+	cmds := map[string]server.Command{}
+	for _, c := range Commands(Options{Hub: h, Sensor: func(server.Principal) string { return "box" }}) {
+		cmds[c.Name] = c
+	}
+
+	// The key still logs in first, with no prompt.
+	k := run(ctx, cmds["ssh"], "-p", port, "me@"+host)
+	k.see(t, "welcome")
+	_, _ = io.WriteString(k.stdin, "\r~.")
+	k.exit(t)
+
+	p := run(ctx, cmds["ssh"], "-p", port, "pw@"+host)
+	p.see(t, "pw@"+host+"'s password: ")
+	_, _ = io.WriteString(p.stdin, "wrong\r")
+	waitFor(t, func() bool { return strings.Count(p.out.String(), "password: ") == 2 }, func() string { return "a second prompt: " + p.out.String() })
+	_, _ = io.WriteString(p.stdin, "s3cret\r")
+	p.see(t, "welcome")
+	if strings.Contains(p.out.String(), "s3cret") || strings.Contains(p.out.String(), "wrong") {
+		t.Fatalf("a password was echoed: %q", p.out.String())
+	}
+	_, _ = io.WriteString(p.stdin, "hi\r")
+	p.see(t, "you said hi")
+	_, _ = io.WriteString(p.stdin, "\r~.")
+	p.exit(t)
+
+	q := run(ctx, cmds["ssh"], "-p", port, "ki@"+host)
+	q.see(t, "one more step")
+	q.see(t, "Code: ")
+	_, _ = io.WriteString(q.stdin, "42\r")
+	q.see(t, "welcome")
+	_, _ = io.WriteString(q.stdin, "\r~.")
+	q.exit(t)
+
+	// Answers pasted at once are each used: the wrong one, then the right.
+	paste := run(ctx, cmds["ssh"], "-p", port, "pw@"+host)
+	paste.see(t, "password: ")
+	_, _ = io.WriteString(paste.stdin, "wrong\rs3cret\r")
+	paste.see(t, "welcome")
+	_, _ = io.WriteString(paste.stdin, "\r~.")
+	paste.exit(t)
+
+	// A UTF-8 password whose bytes come in two writes.
+	u := run(ctx, cmds["ssh"], "-p", port, "u8@"+host)
+	u.see(t, "password: ")
+	pass := []byte("pässwörd\r")
+	_, _ = u.stdin.Write(pass[:2]) // "p" and half of "ä"
+	_, _ = u.stdin.Write(pass[2:])
+	u.see(t, "welcome")
+	_, _ = io.WriteString(u.stdin, "\r~.")
+	u.exit(t)
+
+	// ^C at a prompt ends the session with a message.
+	c := run(ctx, cmds["ssh"], "-p", port, "pw@"+host)
+	c.see(t, "password: ")
+	_, _ = io.WriteString(c.stdin, "\x03")
+	if code := c.exit(t); code == 0 {
+		t.Fatalf("aborted login exited 0: %q", c.out.String())
+	}
+}
+
+// A prompt nobody answers ends at LoginTimeout.
+func TestSSHPromptTimesOut(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	_, clientKey, _ := ed25519.GenerateKey(rand.Reader)
+	clientSigner, _ := ssh.NewSignerFromKey(clientKey)
+	srv := newSSHServer(t, clientSigner.PublicKey())
+	host, port, _ := net.SplitHostPort(srv.addr)
+	start := SSH(SSHOptions{
+		Auth:         func(context.Context, string, string, SSHInput) ([]ssh.AuthMethod, error) { return nil, nil },
+		HostKey:      ssh.FixedHostKey(srv.hostKey),
+		Prompt:       true,
+		LoginTimeout: 200 * time.Millisecond,
+	})
+	portN, _ := strconv.Atoi(port)
+	input, _ := json.Marshal(SSHInput{Host: host, Port: portN, User: "pw"})
+	prog, err := start(ctx, "alice", "tj", input, 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = prog.Close() })
+	out := &buffer{}
+	go func() { _, _ = io.Copy(out, prog) }()
+	code, err := prog.Wait()
+	if code != 255 || !errors.Is(err, errAborted) || !strings.Contains(out.String(), "password: ") {
+		t.Fatalf("code %d err %v out %q", code, err, out.String())
 	}
 }
