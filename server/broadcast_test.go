@@ -2,6 +2,8 @@ package server
 
 import (
 	"errors"
+	"runtime"
+	"time"
 	"testing"
 )
 
@@ -12,6 +14,15 @@ func TestBroadcast(t *testing.T) {
 	}
 	a, _ := h.connect()
 	b, _ := h.connect()
+	// A connection counts once its hello reply is queued, which the client
+	// can see first: wait for both.
+	deadline := time.Now().Add(5 * time.Second)
+	for len(h.srv.sessions.connected()) < 2 {
+		if time.Now().After(deadline) {
+			t.Fatal("two connections never ready")
+		}
+		runtime.Gosched()
+	}
 	n, err := h.srv.Broadcast("warn", "sensor dal5 is online")
 	if n != 2 || err != nil {
 		t.Fatalf("Broadcast = %d, %v", n, err)
