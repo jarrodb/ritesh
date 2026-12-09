@@ -43,7 +43,9 @@ type SSHOptions struct {
 	// not echoed, kept, or logged. The session starts at once and logs in
 	// inside it, so a host key or login failure ends it with a message
 	// instead of failing the open; a dial the Allow refuses still fails the
-	// open. LoginTimeout bounds the whole login.
+	// open. LoginTimeout bounds the whole login. A password or
+	// keyboard-interactive method Auth returns is the one ssh tries for
+	// that kind: ssh does not try a kind again once it fails.
 	Prompt       bool
 	LoginTimeout time.Duration
 }

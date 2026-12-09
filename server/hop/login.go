@@ -109,6 +109,8 @@ func (p *loginProgram) login(target string, in SSHInput, auth []ssh.AuthMethod, 
 	}
 	_ = p.nc.SetDeadline(time.Time{})
 	p.shell.Store(sh)
+	// The size now, read after the shell is published: a resize from here on
+	// reaches the shell itself.
 	if now := *p.size.Load(); now != size {
 		_ = sh.Resize(now[0], now[1])
 	}
@@ -160,12 +162,16 @@ func (p *loginProgram) abort() error {
 	return errAborted
 }
 
-// next is the next key, decoded across the writes it came in.
+// next is the next key, decoded across the writes it came in; a byte that
+// is not UTF-8 is skipped.
 func (p *loginProgram) next() (rune, error) {
 	for {
 		if len(p.pending) > 0 && utf8.FullRune(p.pending) {
 			r, n := utf8.DecodeRune(p.pending)
 			p.pending = p.pending[n:]
+			if r == utf8.RuneError && n == 1 {
+				continue
+			}
 			return r, nil
 		}
 		select {
@@ -215,7 +221,7 @@ func (p *loginProgram) readLine(echo bool) (string, error) {
 			}
 			line = line[:0]
 		default:
-			if r >= 0x20 && r != utf8.RuneError {
+			if r >= 0x20 {
 				line = append(line, r)
 				if echo {
 					p.say(string(r))
