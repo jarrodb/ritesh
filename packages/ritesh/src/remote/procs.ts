@@ -37,6 +37,8 @@ const SCREEN_OFF = /\x1b\[\?(?:1049|1047|47)l/
 const SWITCH = /\x1b\[\?(?:1049|1047|47)[hl]/
 /* eslint-enable no-control-regex */
 const SWITCHES = ["1049", "1047", "47"].flatMap((m) => [`\x1b[?${m}h`, `\x1b[?${m}l`])
+/** The most stdout one write to the terminal carries: xterm yields between writes, not inside one. */
+const MAX_BATCH = 64 * 1024
 /** What the client writes to leave the screen whatever state it was left in. */
 const SCREEN_RESTORE = "\x1b[0m\x1b[?25h\x1b[?7h\x1b[r\x1b[?1049l"
 /** What the client writes after a terminal command that ended on the main buffer. */
@@ -275,7 +277,7 @@ export class RemoteProcs implements CommandSource {
     // Stdout that comes while a write is under way joins the next write: a
     // redraw in many notifications is one draw, not one timer turn of
     // xterm's each.
-    if (entry.batch) {
+    if (entry.batch && entry.batch.text.length < MAX_BATCH) {
       entry.batch.text += data
       return
     }

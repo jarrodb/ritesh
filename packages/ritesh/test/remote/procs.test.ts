@@ -181,6 +181,16 @@ describe("output and exit", () => {
     expect(fake.err).toEqual(["e\n"])
   })
 
+  it("starts a new write past the batch bound", async () => {
+    const { client, socket } = await connected()
+    const { fake, exit, pid } = await start(client, socket, { argv: ["count"] })
+    const piece = "x".repeat(40 * 1024)
+    for (let i = 0; i < 4; i++) socket.receive(note("proc.stdout", { pid, data: piece }))
+    socket.receive(note("proc.exit", { pid, code: 0 }))
+    expect(await exit).toBe(0)
+    expect(fake.out.map((s) => s.length)).toEqual([2 * piece.length, 2 * piece.length])
+  })
+
   it("routes output by pid", async () => {
     const { client, socket } = await connected()
     const a = await start(client, socket, { argv: ["count"] })
