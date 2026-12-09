@@ -78,10 +78,7 @@ func Parse(b []byte) (Key, int) {
 	case 0x7f, 0x08:
 		return Key{Name: "backspace"}, 1
 	case 0x1b:
-		if len(b) == 1 {
-			return Key{Name: "esc"}, 1
-		}
-		if b[1] != '[' && b[1] != 'O' {
+		if len(b) < 2 || (b[1] != '[' && b[1] != 'O') {
 			return Key{Name: "esc"}, 1
 		}
 		// ESC [ or ESC O, parameters, then a final byte.
