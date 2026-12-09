@@ -387,3 +387,27 @@ func TestEscape(t *testing.T) {
 		})
 	}
 }
+
+func TestDrainTakesWhatWaits(t *testing.T) {
+	out := make(chan []byte, 8)
+	out <- []byte("b")
+	out <- []byte("c")
+	if got := string(drain(out, []byte("a"))); got != "abc" {
+		t.Fatalf("got %q", got)
+	}
+	// Nothing waiting: back at once.
+	if got := string(drain(out, []byte("x"))); got != "x" {
+		t.Fatalf("got %q", got)
+	}
+	close(out)
+	if got := string(drain(out, []byte("y"))); got != "y" {
+		t.Fatalf("closed: %q", got)
+	}
+	big := make(chan []byte, 8)
+	for range 4 {
+		big <- make([]byte, maxBatch/2)
+	}
+	if got := len(drain(big, nil)); got != maxBatch {
+		t.Fatalf("batch %d, want %d", got, maxBatch)
+	}
+}

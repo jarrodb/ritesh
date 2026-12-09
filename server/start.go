@@ -123,12 +123,16 @@ func (c *conn) newProc(p *startParams) (*proc, *Proc, *rpcError) {
 		stdin:  newStdinPipe(ctx),
 		stop:   make(chan struct{}),
 	}
-	limit := c.limits.ProcWallTime
-	pr.state.Lock()
-	pr.wall = c.srv.clock.AfterFunc(limit, func() {
-		pr.kill(killedBy("time limit"), fmt.Sprintf("rite: %s: time limit of %s exceeded\n", cmd.Name, limit))
-	})
-	pr.state.Unlock()
+	// A terminal in the terminal (AllKeys) runs as long as the person keeps
+	// it: no wall time.
+	if !cmd.AllKeys {
+		limit := c.limits.ProcWallTime
+		pr.state.Lock()
+		pr.wall = c.srv.clock.AfterFunc(limit, func() {
+			pr.kill(killedBy("time limit"), fmt.Sprintf("rite: %s: time limit of %s exceeded\n", cmd.Name, limit))
+		})
+		pr.state.Unlock()
+	}
 	c.procs[pr.pid] = pr
 
 	cols, rows := c.sess.size()

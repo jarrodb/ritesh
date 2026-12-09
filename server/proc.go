@@ -89,7 +89,8 @@ func (w procWriter) Write(b []byte) (int, error) {
 	}
 	n := len(b)
 	over := false
-	if room := p.c.limits.MaxOutputBytes - p.written; int64(n) > room {
+	// A terminal in the terminal (AllKeys) writes as long as it runs.
+	if room := p.c.limits.MaxOutputBytes - p.written; !p.cmd.AllKeys && int64(n) > room {
 		b, over = b[:room], true
 	}
 	p.written += int64(len(b))
@@ -201,7 +202,9 @@ func (p *proc) finish(code int) {
 	p.finished.Do(func() {
 		p.state.Lock()
 		notice := p.notice
-		p.wall.Stop()
+		if p.wall != nil {
+			p.wall.Stop()
+		}
 		p.state.Unlock()
 		p.cancel(errExited)
 

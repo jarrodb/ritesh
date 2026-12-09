@@ -521,12 +521,18 @@ func (s *termSession) readOutput() {
 		n, err := s.prog.Read(buf)
 		if n > 0 {
 			data := slices.Clone(buf[:n])
+			// The emulator and the attachment are read together, so a redraw
+			// on attach has this output or this send carries it, never both
+			// or neither. The send is outside the lock: keys still reach the
+			// program while the uplink is slow. Only this goroutine sends
+			// output, so it stays in order.
 			s.mu.Lock()
 			_, _ = s.vt.Write(data)
-			if s.att != 0 {
-				_ = s.attConn.send(s.m.ctx, link.TypeOutput, link.Output{SID: s.sid, Att: s.att, Data: data})
-			}
+			att, conn := s.att, s.attConn
 			s.mu.Unlock()
+			if att != 0 {
+				_ = conn.send(s.m.ctx, link.TypeOutput, link.Output{SID: s.sid, Att: att, Data: data})
+			}
 		}
 		if err != nil {
 			break

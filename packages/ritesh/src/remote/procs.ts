@@ -37,6 +37,8 @@ const SCREEN_OFF = /\x1b\[\?(?:1049|1047|47)l/
 const SWITCH = /\x1b\[\?(?:1049|1047|47)[hl]/
 /* eslint-enable no-control-regex */
 const SWITCHES = ["1049", "1047", "47"].flatMap((m) => [`\x1b[?${m}h`, `\x1b[?${m}l`])
+/** The most stdout one write to the terminal carries: xterm yields between writes, not inside one. */
+const MAX_BATCH = 64 * 1024
 /** What the client writes to leave the screen whatever state it was left in. */
 const SCREEN_RESTORE = "\x1b[0m\x1b[?25h\x1b[?7h\x1b[r\x1b[?1049l"
 /** What the client writes after a terminal command that ended on the main buffer. */
@@ -83,6 +85,8 @@ interface Running {
   terminal: boolean
   /** A terminal command left the alternate screen on. */
   alt: boolean
+  /** Stdout queued on tail and not yet written: what else comes joins it. */
+  batch: { text: string } | undefined
   /** Stdin is the raw keys now, not lines: no eof is sent for it. */
   rawKeys: boolean
 }
@@ -171,6 +175,7 @@ export class RemoteProcs implements CommandSource {
       pid, name, proc, done, resolve,
       terminal: false,
       alt: false,
+      batch: undefined,
       tail: Promise.resolve(),
       ended: false,
       broken: false,
@@ -264,22 +269,28 @@ export class RemoteProcs implements CommandSource {
 
   private output(entry: Running, to: "stdout" | "stderr", data: string): void {
     if (to === "stderr") {
+      // Stdout after this goes after it.
+      entry.batch = undefined
       entry.tail = entry.tail.then(() => entry.proc.err(data)).catch(() => undefined)
       return
     }
-    if (this.canDraw(entry)) {
-      entry.tail = entry.tail
-        .then(() => (entry.broken ? undefined : this.screenOutput(entry, data)))
-        .catch(() => {
-          entry.broken = true
-          this.kill(entry)
-        })
+    // Stdout that comes while a write is under way joins the next write: a
+    // redraw in many notifications is one draw, not one timer turn of
+    // xterm's each.
+    if (entry.batch && entry.batch.text.length < MAX_BATCH) {
+      entry.batch.text += data
       return
     }
+    const batch = { text: data }
+    entry.batch = batch
     entry.tail = entry.tail
-      .then(() => (entry.broken ? undefined : entry.proc.out(data)))
+      .then(() => {
+        if (entry.batch === batch) entry.batch = undefined
+        if (entry.broken) return undefined
+        return this.canDraw(entry) ? this.screenOutput(entry, batch.text) : entry.proc.out(batch.text)
+      })
       .catch(() => {
-        // The local reader of stdout has exited.
+        // The local reader of stdout has exited, or the terminal failed.
         entry.broken = true
         this.kill(entry)
       })
