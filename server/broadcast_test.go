@@ -3,8 +3,8 @@ package server
 import (
 	"errors"
 	"runtime"
-	"time"
 	"testing"
+	"time"
 )
 
 func TestBroadcast(t *testing.T) {
