@@ -866,3 +866,39 @@ func TestProcHearsResizes(t *testing.T) {
 	c.notify("proc.signal", msg{"pid": 1, "signal": "INT"})
 	c.notification(methodExit)
 }
+
+// A command that takes all keys is a terminal in the terminal: neither the
+// output cap nor the wall time ends it.
+func TestAllKeysHasNoOutputCapOrWallTime(t *testing.T) {
+	const limit = 90 * time.Second
+	h := newHarness(t, func(o *Options) {
+		o.Limits.MaxOutputBytes = 100
+		o.Limits.ProcWallTime = limit
+	}, func(s *Server) {
+		s.Command(Command{Name: "term", AllKeys: true, Run: func(ctx context.Context, p *Proc) int {
+			for range 3 {
+				if _, err := io.WriteString(p.Stdout, strings.Repeat("a", 100)); err != nil {
+					return 1
+				}
+			}
+			<-ctx.Done()
+			return 0
+		}})
+	})
+	c, _ := h.connect()
+	c.start(1, "term")
+	got := ""
+	for len(got) < 300 {
+		p := c.notification(methodStdout)
+		got += p["data"].(string)
+	}
+	if got != strings.Repeat("a", 300) {
+		t.Fatalf("stdout %q", got)
+	}
+	// No timer was set for it: advancing past the limit kills nothing.
+	h.clock.advance(2 * limit)
+	c.notify("proc.signal", msg{"pid": 1, "signal": "INT"})
+	if out := c.collect(1); out.code != 0 || out.stderr != "" {
+		t.Errorf("%+v", out)
+	}
+}

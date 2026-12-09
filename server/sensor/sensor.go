@@ -317,9 +317,9 @@ func session(ctx context.Context, o Options, endpoint string, pr *proved, terms 
 		if err != nil {
 			return err
 		}
-		c.mu.Lock()
+		// Open reads only the receiving side of sess, and only this
+		// goroutine receives: a send under way does not hold the keys back.
 		f, err := c.sess.Open(data)
-		c.mu.Unlock()
 		if err != nil {
 			return err // not the hub, or not in order: drop the connection
 		}

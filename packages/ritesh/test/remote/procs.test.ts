@@ -169,6 +169,18 @@ describe("output and exit", () => {
     expect(fake.out).toEqual(["1\n", "2\n"])
   })
 
+  it("writes stdout that comes while a write is under way as one write, stderr still in its place", async () => {
+    const { client, socket } = await connected()
+    const { fake, exit, pid } = await start(client, socket, { argv: ["count"] })
+    for (let i = 0; i < 50; i++) socket.receive(note("proc.stdout", { pid, data: `${i},` }))
+    socket.receive(note("proc.stderr", { pid, data: "e\n" }))
+    socket.receive(note("proc.stdout", { pid, data: "z" }))
+    socket.receive(note("proc.exit", { pid, code: 0 }))
+    expect(await exit).toBe(0)
+    expect(fake.out).toEqual([Array.from({ length: 50 }, (_, i) => `${i},`).join(""), "z"])
+    expect(fake.err).toEqual(["e\n"])
+  })
+
   it("routes output by pid", async () => {
     const { client, socket } = await connected()
     const a = await start(client, socket, { argv: ["count"] })

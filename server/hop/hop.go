@@ -235,7 +235,12 @@ func bridge(ctx context.Context, p *server.Proc, a *hub.Attachment, sensor strin
 	// The terminal's bytes as they are: a command that takes all keys
 	// writes to the browser's terminal as a terminal, alternate screen
 	// switches included, and rite resets the modes when it exits.
-	for b := range a.Output() {
+	// What is already waiting goes in the same write: a screen the sensor
+	// sent in many frames reaches the browser as few messages. Nothing waits
+	// for more to come.
+	out := a.Output()
+	for b := range out {
+		b = drain(out, b)
 		if _, err := p.Stdout.Write(b); err != nil {
 			cancel()
 		}
@@ -340,4 +345,24 @@ func next(b byte) int {
 		return lineStart
 	}
 	return midLine
+}
+
+// maxBatch bounds what one write to the terminal carries.
+const maxBatch = 256 << 10
+
+// drain appends to b what out already holds, without waiting, up to
+// maxBatch.
+func drain(out <-chan []byte, b []byte) []byte {
+	for len(b) < maxBatch {
+		select {
+		case more, ok := <-out:
+			if !ok {
+				return b
+			}
+			b = append(b, more...)
+		default:
+			return b
+		}
+	}
+	return b
 }

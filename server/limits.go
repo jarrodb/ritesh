@@ -13,6 +13,7 @@ type Limits struct {
 	MaxProcs int
 	// MaxOutputBytes is what one process may write to stdout and stderr
 	// together. A process that passes it is killed, and proc.stderr says why.
+	// A command that takes all keys (Command.AllKeys) has no such limit.
 	// Reported in rite.hello.
 	MaxOutputBytes int64
 	// IdleTimeout closes a connection, with code 1000 and reason "idle",
@@ -36,7 +37,8 @@ type Limits struct {
 	// PreAuthPerAddress is the number of connections from one address that
 	// may wait for rite.hello at once. Past it a connection closes with 4029.
 	PreAuthPerAddress int
-	// ProcWallTime is how long one process may run before it is killed.
+	// ProcWallTime is how long one process may run before it is killed. A
+	// command that takes all keys (Command.AllKeys) has none.
 	ProcWallTime time.Duration
 	// MaxStdinBytes is the stdin a process may leave unread. A process whose
 	// buffer passes it is killed, and proc.stderr says why.
