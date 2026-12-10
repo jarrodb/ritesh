@@ -102,7 +102,8 @@ func (c *conn) newProc(p *startParams) (*proc, *Proc, *rpcError) {
 	if *p.Pid <= c.lastPid {
 		return nil, nil, appError(einval)
 	}
-	cmd := c.srv.lookup(p.Argv[0], c.currentPrincipal())
+	who := c.currentPrincipal()
+	cmd := c.srv.lookup(p.Argv[0], who)
 	if cmd == nil {
 		return nil, nil, pathError(enoent, p.Argv[0])
 	}
@@ -113,7 +114,7 @@ func (c *conn) newProc(p *startParams) (*proc, *Proc, *rpcError) {
 	}
 	c.lastPid = *p.Pid
 
-	ctx, cancel := context.WithCancelCause(context.WithValue(context.Background(), principalKey{}, c.currentPrincipal()))
+	ctx, cancel := context.WithCancelCause(context.WithValue(context.Background(), principalKey{}, who))
 	pr := &proc{
 		c:      c,
 		pid:    *p.Pid,
@@ -145,7 +146,7 @@ func (c *conn) newProc(p *startParams) (*proc, *Proc, *rpcError) {
 		Stderr: procWriter{p: pr, stream: 1},
 		TTY: TTY{Cols: cols, Rows: rows, Stdin: p.Stdio.Stdin, Stdout: p.Stdio.Stdout, Stderr: p.Stdio.Stderr,
 			Screen: c.screen && p.Stdio.Stdout == StdioTTY},
-		Principal: c.currentPrincipal(),
+		Principal: who,
 		sess:      c.sess,
 	}
 	return pr, pub, nil

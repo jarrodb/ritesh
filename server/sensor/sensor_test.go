@@ -30,9 +30,6 @@ func TestNextProof(t *testing.T) {
 	}
 }
 
-// The join token from the environment is never printed, as usage prints
-// flags' defaults.
-
 func TestLoadKey(t *testing.T) {
 	path := t.TempDir() + "/keys/sensor.key"
 	k, err := LoadKey(path)

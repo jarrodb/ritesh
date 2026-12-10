@@ -19,6 +19,14 @@ const (
 	TypeSessions = "sessions" // sensor: its sessions, after ready
 )
 
+// MaxTermSize bounds a session terminal's columns and rows.
+const MaxTermSize = 1000
+
+// ValidSize says whether cols by rows is a size a session terminal may have.
+func ValidSize(cols, rows int) bool {
+	return cols > 0 && rows > 0 && cols <= MaxTermSize && rows <= MaxTermSize
+}
+
 // Open starts Program in session SID, attached as Att.
 type Open struct {
 	SID     string `json:"sid"`

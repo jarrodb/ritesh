@@ -47,6 +47,10 @@ type Record struct {
 	By string
 }
 
+func (x Record) enrolled() Enrolled {
+	return Enrolled{Name: x.Name, Fingerprint: x.Fingerprint, Location: x.Location, Network: x.Network, Tenant: x.Tenant}
+}
+
 // JoinToken is a join token as a Store keeps it: only a hash of its secret.
 type JoinToken struct {
 	ID         string

@@ -156,12 +156,7 @@ func sessionWorldWith(t *testing.T, tenant string, idle time.Duration) (*world, 
 	t.Helper()
 	w := newWorldWith(t, &memStore{})
 	ps := &programs{}
-	out := w.startSensorWith(t, nil, func(o *sensorOptions) { o.Programs, o.Idle = ps.starter(), idle })
-	code := codeOf(t, out.waitFor(t, "not enrolled yet"))
-	if _, err := w.hub.Approve(t.Context(), tenant, code, "box", "", "", "op"); err != nil {
-		t.Fatal(err)
-	}
-	out.waitFor(t, "enrolled as box")
+	w.enroll(t, tenant, "box", func(o *sensorOptions) { o.Programs, o.Idle = ps.starter(), idle })
 	eventually(t, func() bool {
 		s, ok := w.hub.Sensor(t.Context(), tenant, "box")
 		return ok && s.Online && len(s.Programs) == 1
@@ -314,12 +309,7 @@ func TestSessionRefusals(t *testing.T) {
 // a session frame.
 func TestSessionOlderSensor(t *testing.T) {
 	w := newWorldWith(t, &memStore{})
-	out := w.startSensor(t, nil)
-	code := codeOf(t, out.waitFor(t, "not enrolled yet"))
-	if _, err := w.hub.Approve(t.Context(), "tj", code, "old", "", "", "op"); err != nil {
-		t.Fatal(err)
-	}
-	out.waitFor(t, "enrolled as old")
+	w.enroll(t, "tj", "old", nil)
 	if _, err := w.hub.Open(t.Context(), "tj", "old", "alice", "echo", nil, 80, 24); !errors.Is(err, ErrNoProgram) {
 		t.Fatalf("open on an older sensor: %v", err)
 	}
