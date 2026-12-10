@@ -18,6 +18,7 @@ import (
 const (
 	closeBadHello        websocket.StatusCode = 4000
 	closeUnauthorized    websocket.StatusCode = 4001
+	closeReauthenticate  websocket.StatusCode = 4002
 	closeOrigin          websocket.StatusCode = 4003
 	closeHelloTimeout    websocket.StatusCode = 4008
 	closeRateLimited     websocket.StatusCode = 4029
@@ -36,6 +37,12 @@ type Options struct {
 	// token.
 	// Without Authenticate every connection is refused.
 	Authenticate func(ctx context.Context, token string) (Principal, error)
+	// Revoked, when set, says whether access for the principal with this ID
+	// was taken away before its token expires. It is asked at rite.hello,
+	// at rite.auth, and once a minute for each connection; a revoked
+	// connection is closed as unauthorized (4001). An error is logged and
+	// counts as not revoked.
+	Revoked func(ctx context.Context, id string) (bool, error)
 	// Origins lists the origins that may connect, each as scheme://host or
 	// scheme://host:port. The Origin header must name one of them exactly;
 	// there are no patterns. A request without an Origin is refused.
@@ -53,6 +60,7 @@ type Options struct {
 // replica or pin clients to one.
 type Server struct {
 	authenticate func(ctx context.Context, token string) (Principal, error)
+	revoked      func(ctx context.Context, id string) (bool, error)
 	origins      originSet
 	limits       Limits
 	log          *slog.Logger
@@ -86,6 +94,7 @@ func New(opts Options) *Server {
 	}
 	return &Server{
 		authenticate: opts.Authenticate,
+		revoked:      opts.Revoked,
 		origins:      origins,
 		limits:       opts.Limits.withDefaults(),
 		log:          log,
@@ -327,6 +336,25 @@ func (s *Server) auth(ctx context.Context, token string) (p Principal, err error
 		return Principal{}, errors.New("authenticate returned a principal without an ID")
 	}
 	return p, err
+}
+
+// isRevoked asks Revoked, recovering a panic and logging an error, either of
+// which counts as not revoked.
+func (s *Server) isRevoked(ctx context.Context, id string) (revoked bool) {
+	if s.revoked == nil {
+		return false
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			s.log.Error("rite Revoked panicked", slog.Any("panic", r))
+		}
+	}()
+	revoked, err := s.revoked(ctx, id)
+	if err != nil {
+		s.log.Error("rite Revoked failed", slog.String("principal", id), slog.Any("error", err))
+		return false
+	}
+	return revoked
 }
 
 func remoteHost(addr string) string {

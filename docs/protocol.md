@@ -46,6 +46,7 @@ Result: `session`, `resumed`, `commands` (descriptors: `name`, `summary`, `usage
 | `tool.schema` | server | The descriptors carry `inputSchema`, `outputSchema`, and `eventSchema` for each tool command. |
 | `term.screen` | client | A process whose stdout is the terminal may draw full screen. |
 | `term.screen` | server | Processes are told whether they may (`TTY.Screen` in the Go server). |
+| `auth` | server | The client may replace its token with `rite.auth`. |
 | `tool.json`, `tool.jsonl` | server | Tool commands take `--json` (the result as one JSON document) and `--jsonl` (`{"event": ...}` lines, then `{"result": ...}`). |
 
 - A tool command is a command with schemas. Every client gets its `usage` and `flags`; only a client that sent `tool.schema` gets the schemas.
@@ -58,6 +59,7 @@ Result: `session`, `resumed`, `commands` (descriptors: `name`, `summary`, `usage
 | Method | Params | Result |
 |---|---|---|
 | `rite.hello` | above | above |
+| `rite.auth` | `token` | `expires` (Unix seconds; 0 for never) |
 | `fs.stat` | `path` | `type` (`dir` or `file`), `size` (bytes), `mode`, `mtime` (milliseconds since the epoch) |
 | `fs.list` | `path` | `entries` (`name`, `type`), `truncated` |
 | `fs.read` | `path`, optional `offset`, `length` (UTF-8 bytes) | `data`, `eof` |
@@ -68,6 +70,13 @@ Result: `session`, `resumed`, `commands` (descriptors: `name`, `summary`, `usage
 - `cwd` is relative to the root, or `""` when the client's cwd is outside the remote.
 - `env` holds only the variables the host allows.
 - The filesystem is read-only. There are no write methods; a client write to a remote path fails `EROFS` without a request.
+
+## Tokens
+
+- A token may expire. When it does with no `rite.auth` replacing it, the server refuses further requests and closes the connection with 4002; the client connects again with a new token from its callback, at once when it stays connected, on next use otherwise. Running processes end, as on any disconnect.
+- `rite.auth` replaces the token on an open connection. The new token must authenticate the same principal: another principal closes with 4001. When its attributes differ from the old token's (a role granted or removed), the server answers, then closes with 4002 once the answer is written, so the client connects again and gets the commands the new principal may see.
+- A refused token answers `-32001` and the connection keeps its token until it expires. An identity provider that did not answer gives `-32003`. One `rite.auth` at a time and at most one per 10 seconds; more answer `-32029`.
+- A host may revoke access before a token expires. It is checked at `rite.hello`, at `rite.auth`, and once a minute; a revoked connection closes with 4001.
 
 ## Notifications
 
@@ -94,6 +103,7 @@ Result: `session`, `resumed`, `commands` (descriptors: `name`, `summary`, `usage
 
 - Protocol faults use JSON-RPC codes: `-32700` parse, `-32600` invalid request, `-32601` unknown method, `-32602` invalid params.
 - Application errors use `-32000` with `data`: `errno` (the set in `src/contracts.ts`) and optional `path`.
+- `rite.auth` errors: `-32001` token refused, `-32003` identity provider unavailable, `-32029` too many.
 
 ## Close codes
 
@@ -101,6 +111,7 @@ Result: `session`, `resumed`, `commands` (descriptors: `name`, `summary`, `usage
 |---|---|---|
 | 4000 | bad hello | no |
 | 4001 | unauthorized | no |
+| 4002 | reauthenticate: the token expired or the principal changed | yes, at once, with a new token |
 | 4003 | origin not allowed | no |
 | 4008 | hello timeout | yes |
 | 4029 | rate limited | yes, after backoff |

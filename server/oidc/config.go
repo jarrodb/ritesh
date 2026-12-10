@@ -42,6 +42,11 @@ type Issuer struct {
 	// Strings are copied, lists of strings are joined with spaces, and other
 	// values are encoded as JSON. A claim that is absent sets no attribute.
 	Claims map[string]string `json:"claims,omitempty"`
+	// UntypedAccessTokens accepts tokens without the at+jwt type (RFC 9068),
+	// for a provider that does not set it. Every audience must then name an
+	// API, never a client: an ID token's audience is its client, and it
+	// would pass as an access token.
+	UntypedAccessTokens bool `json:"untyped_access_tokens,omitempty"`
 }
 
 var defaultAlgorithms = []string{"RS256", "ES256"}

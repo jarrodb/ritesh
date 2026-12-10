@@ -34,7 +34,8 @@ export function createRemote(options: RemoteOptions): RemoteClient {
 
   const link: Link = new Link({
     url: options.url,
-    token: options.token,
+    token: options.auth?.token ?? options.token ?? (() => { throw new Error("no token or auth") }),
+    ...(options.auth ? { auth: options.auth } : {}),
     eager: options.connect === "eager",
     capabilities: [...(options.toolSchemas === true ? ["tool.schema"] : []), ...(options.screen === true ? ["term.screen"] : [])],
     socket: options.socket ?? defaultSocket,

@@ -102,7 +102,7 @@ func (c *conn) newProc(p *startParams) (*proc, *Proc, *rpcError) {
 	if *p.Pid <= c.lastPid {
 		return nil, nil, appError(einval)
 	}
-	cmd := c.srv.lookup(p.Argv[0], c.principal)
+	cmd := c.srv.lookup(p.Argv[0], c.currentPrincipal())
 	if cmd == nil {
 		return nil, nil, pathError(enoent, p.Argv[0])
 	}
@@ -113,7 +113,7 @@ func (c *conn) newProc(p *startParams) (*proc, *Proc, *rpcError) {
 	}
 	c.lastPid = *p.Pid
 
-	ctx, cancel := context.WithCancelCause(context.WithValue(context.Background(), principalKey{}, c.principal))
+	ctx, cancel := context.WithCancelCause(context.WithValue(context.Background(), principalKey{}, c.currentPrincipal()))
 	pr := &proc{
 		c:      c,
 		pid:    *p.Pid,
@@ -145,7 +145,7 @@ func (c *conn) newProc(p *startParams) (*proc, *Proc, *rpcError) {
 		Stderr: procWriter{p: pr, stream: 1},
 		TTY: TTY{Cols: cols, Rows: rows, Stdin: p.Stdio.Stdin, Stdout: p.Stdio.Stdout, Stderr: p.Stdio.Stderr,
 			Screen: c.screen && p.Stdio.Stdout == StdioTTY},
-		Principal: c.principal,
+		Principal: c.currentPrincipal(),
 		sess:      c.sess,
 	}
 	return pr, pub, nil
@@ -180,16 +180,16 @@ func (c *conn) complete(raw json.RawMessage) (any, *rpcError) {
 
 	var found []Candidate
 	if index == 0 {
-		infos, _ := c.srv.commandInfos(false, c.principal)
+		infos, _ := c.srv.commandInfos(false, c.currentPrincipal())
 		for _, info := range infos {
 			if strings.HasPrefix(info.Name, word) {
 				found = append(found, Candidate{Value: info.Name, Description: info.Summary})
 			}
 		}
-	} else if cmd := c.srv.lookup(argv[0], c.principal); cmd != nil {
+	} else if cmd := c.srv.lookup(argv[0], c.currentPrincipal()); cmd != nil {
 		switch {
 		case cmd.Complete != nil:
-			ctx := context.WithValue(c.ctx, principalKey{}, c.principal)
+			ctx := context.WithValue(c.ctx, principalKey{}, c.currentPrincipal())
 			found = cmd.Complete(ctx, argv, index)
 		case strings.HasPrefix(word, "-") && !slices.Contains(argv[1:index], "--"):
 			found = cmd.completeFlags(word)

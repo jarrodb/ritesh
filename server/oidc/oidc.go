@@ -7,6 +7,10 @@
 // fetched on first use and cached, and keys are fetched again when a token
 // names a key ID not yet seen. The issuer list can be replaced while serving
 // with Update.
+//
+// Only access tokens pass: the token's type must be at+jwt (RFC 9068) unless
+// the issuer sets UntypedAccessTokens. The principal's Expires is the
+// token's exp, so the server closes the connection when it passes.
 package oidc
 
 import (
@@ -120,6 +124,20 @@ func (a *Authenticator) Issuers() []string {
 // share an ID. An error wrapping server.ErrUnavailable means the issuer could
 // not be reached and the token was not judged.
 func (a *Authenticator) Authenticate(ctx context.Context, token string) (server.Principal, error) {
+	return a.authenticate(ctx, token, "", nil)
+}
+
+// For returns an Authenticate that also requires the token to be for
+// audience and to carry scopes, so a token for one resource is refused by
+// another. Scopes are read from scope (space separated) or scp (a list).
+func (a *Authenticator) For(audience string, scopes ...string) func(context.Context, string) (server.Principal, error) {
+	scopes = slices.Clone(scopes)
+	return func(ctx context.Context, token string) (server.Principal, error) {
+		return a.authenticate(ctx, token, audience, scopes)
+	}
+}
+
+func (a *Authenticator) authenticate(ctx context.Context, token, audience string, scopes []string) (server.Principal, error) {
 	iss, err := unverifiedIssuer(token)
 	if err != nil {
 		return server.Principal{}, err
@@ -128,7 +146,61 @@ func (a *Authenticator) Authenticate(ctx context.Context, token string) (server.
 	if !ok {
 		return server.Principal{}, fmt.Errorf("%w: %q", ErrUntrusted, iss)
 	}
-	return is.authenticate(ctx, token)
+	p, claims, err := is.authenticate(ctx, token)
+	if err != nil {
+		return server.Principal{}, err
+	}
+	if audience != "" && !slices.Contains(audiences(claims), audience) {
+		return server.Principal{}, fmt.Errorf("oidc: %s: token is not for %q", iss, audience)
+	}
+	granted := grantedScopes(claims)
+	for _, s := range scopes {
+		if !slices.Contains(granted, s) {
+			return server.Principal{}, fmt.Errorf("oidc: %s: token lacks scope %q", iss, s)
+		}
+	}
+	return p, nil
+}
+
+func audiences(claims map[string]any) []string {
+	switch v := claims["aud"].(type) {
+	case string:
+		return []string{v}
+	case []any:
+		return strs(v)
+	}
+	return nil
+}
+
+func grantedScopes(claims map[string]any) []string {
+	if s, ok := claims["scope"].(string); ok {
+		return strings.Fields(s)
+	}
+	if l, ok := claims["scp"].([]any); ok {
+		return strs(l)
+	}
+	return nil
+}
+
+func strs(l []any) []string {
+	out := make([]string, 0, len(l))
+	for _, v := range l {
+		if s, ok := v.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// accessTokenType reports whether the token's type is at+jwt (RFC 9068).
+// It is read after Verify, so the header is the signed one.
+func accessTokenType(token string) bool {
+	tok, err := josejwt.ParseSigned(token, allAlgorithms)
+	if err != nil || len(tok.Headers) == 0 {
+		return false
+	}
+	typ, _ := tok.Headers[0].ExtraHeaders[jose.HeaderType].(string)
+	return strings.EqualFold(typ, "at+jwt") || strings.EqualFold(typ, "application/at+jwt")
 }
 
 // ID returns the principal ID Authenticate gives the person with this
@@ -178,37 +250,40 @@ type issuer struct {
 	failure error
 }
 
-func (is *issuer) authenticate(ctx context.Context, token string) (server.Principal, error) {
+func (is *issuer) authenticate(ctx context.Context, token string) (server.Principal, map[string]any, error) {
 	v, err := is.load(ctx)
 	if err != nil {
-		return server.Principal{}, err
+		return server.Principal{}, nil, err
 	}
 	before := is.failures.n.Load()
 	idt, err := v.Verify(ctx, token)
+	if err == nil && !is.cfg.UntypedAccessTokens && !accessTokenType(token) {
+		return server.Principal{}, nil, fmt.Errorf("oidc: %s: not an access token (typ is not at+jwt)", is.cfg.Issuer)
+	}
 	if err != nil {
 		// A key fetch that failed during this call means the token was not
 		// judged. A concurrent call's failure can be counted here too; that
 		// only turns a refusal into a retry.
 		if is.failures.n.Load() != before {
-			return server.Principal{}, fmt.Errorf("%w: %s: keys: %w", server.ErrUnavailable, is.cfg.Issuer, err)
+			return server.Principal{}, nil, fmt.Errorf("%w: %s: keys: %w", server.ErrUnavailable, is.cfg.Issuer, err)
 		}
-		return server.Principal{}, fmt.Errorf("oidc: %s: %w", is.cfg.Issuer, err)
+		return server.Principal{}, nil, fmt.Errorf("oidc: %s: %w", is.cfg.Issuer, err)
 	}
 	if !slices.ContainsFunc(idt.Audience, func(aud string) bool { return slices.Contains(is.cfg.Audiences, aud) }) {
-		return server.Principal{}, fmt.Errorf("oidc: %s: audience %q not accepted", is.cfg.Issuer, idt.Audience)
+		return server.Principal{}, nil, fmt.Errorf("oidc: %s: audience %q not accepted", is.cfg.Issuer, idt.Audience)
 	}
 	if idt.Subject == "" {
-		return server.Principal{}, fmt.Errorf("oidc: %s: token has no subject", is.cfg.Issuer)
+		return server.Principal{}, nil, fmt.Errorf("oidc: %s: token has no subject", is.cfg.Issuer)
 	}
 	var claims map[string]any
 	if err := idt.Claims(&claims); err != nil {
-		return server.Principal{}, fmt.Errorf("oidc: %s: claims: %w", is.cfg.Issuer, err)
+		return server.Principal{}, nil, fmt.Errorf("oidc: %s: claims: %w", is.cfg.Issuer, err)
 	}
 	tenant := ""
 	if is.cfg.Tenant != "" {
 		t, _ := lookup(claims, is.cfg.Tenant).(string)
 		if t == "" {
-			return server.Principal{}, fmt.Errorf("oidc: %s: token has no %s", is.cfg.Issuer, is.cfg.Tenant)
+			return server.Principal{}, nil, fmt.Errorf("oidc: %s: token has no %s", is.cfg.Issuer, is.cfg.Tenant)
 		}
 		tenant = t
 	}
@@ -218,7 +293,7 @@ func (is *issuer) authenticate(ctx context.Context, token string) (server.Princi
 			attrs[name] = v
 		}
 	}
-	return server.Principal{ID: ID(idt.Issuer, tenant, idt.Subject), Attrs: attrs}, nil
+	return server.Principal{ID: ID(idt.Issuer, tenant, idt.Subject), Attrs: attrs, Expires: idt.Expiry}, claims, nil
 }
 
 // load returns the issuer's verifier, running discovery once. Concurrent

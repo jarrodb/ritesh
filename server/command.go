@@ -67,6 +67,9 @@ const (
 	// cursor and erase, and its stdin is the raw keys. From the server it
 	// says processes are told (TTY.Screen).
 	CapTermScreen = "term.screen"
+	// CapAuth, from the server, says the client may replace its token with
+	// rite.auth.
+	CapAuth = "auth"
 )
 
 // Schemas are the JSON Schemas of a tool command, each a JSON object.

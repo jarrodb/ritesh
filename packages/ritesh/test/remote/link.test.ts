@@ -3,7 +3,8 @@
 import { describe, expect, it } from "vitest"
 import { RiteError } from "../../src/contracts.js"
 import { backoffDelay, BACKOFF_MAX_MS, NO_RETRY_CODES } from "../../src/remote/backoff.js"
-import { HELLO_TIMEOUT_MS } from "../../src/remote/link.js"
+import { HELLO_TIMEOUT_MS, RENEW_RETRY_MS } from "../../src/remote/link.js"
+import type { RemoteAuth } from "../../src/remote/options.js"
 import { accept, connected, failure, helloResult, idOf, methodOf, note, paramsOf, result, rig, settle, world } from "./support.js"
 
 async function errnoOf(promise: Promise<unknown>): Promise<string> {
@@ -471,5 +472,111 @@ describe("term.screen", () => {
     const socket = await net.next()
     socket.open()
     expect(paramsOf(await socket.take()).capabilities).toEqual(["term.screen"])
+  })
+})
+
+describe("tokens", () => {
+  type State = { token: string, expires: number } | undefined
+  function fakeAuth(): { auth: RemoteAuth, push: (state: State) => void, current: () => string } {
+    let token = "t1"
+    const listeners = new Set<(state: State) => void>()
+    return {
+      auth: { token: () => token, subscribe: (fn) => { listeners.add(fn); return () => listeners.delete(fn) } },
+      push: (state) => {
+        if (state) token = state.token
+        for (const fn of listeners) fn(state)
+      },
+      current: () => token,
+    }
+  }
+
+  it("sends a new token with rite.auth to a server that takes it", async () => {
+    const a = fakeAuth()
+    const { socket } = await connected({ auth: a.auth }, { capabilities: ["auth"] })
+    a.push({ token: "t2", expires: 0 })
+    const frame = await socket.take()
+    expect(methodOf(frame)).toBe("rite.auth")
+    expect(paramsOf(frame)).toEqual({ token: "t2" })
+    socket.receive(result(idOf(frame), { expires: 0 }))
+  })
+
+  it("sends nothing to a server without auth", async () => {
+    const a = fakeAuth()
+    const { socket } = await connected({ auth: a.auth })
+    a.push({ token: "t2", expires: 0 })
+    await settle()
+    expect(socket.untaken).toEqual([])
+  })
+
+  it("disconnects on sign-out and does not reconnect", async () => {
+    const a = fakeAuth()
+    const { socket, net, clock } = await connected({ auth: a.auth, connect: "eager" }, { capabilities: ["auth"] })
+    a.push(undefined)
+    expect(socket.closedByClient?.reason).toBe("signed out")
+    await clock.tick(60_000)
+    expect(net.sockets).toHaveLength(1)
+  })
+
+  it("reconnects at once on 4002, with a fresh token", async () => {
+    const a = fakeAuth()
+    const { socket, net } = await connected({ auth: a.auth, connect: "eager" }, { capabilities: ["auth"] })
+    a.push({ token: "t3", expires: 0 })
+    await socket.take()
+    socket.drop(4002)
+    const next = await net.next()
+    next.open()
+    expect(paramsOf(await next.take()).token).toBe("t3")
+  })
+
+  it("sign-out during the handshake fails the attempt", async () => {
+    const a = fakeAuth()
+    const { client, net } = rig({ auth: a.auth })
+    const up = client.connect()
+    const socket = await net.next()
+    socket.open()
+    await socket.take()
+    a.push(undefined)
+    expect(await errnoOf(up)).toBe("ENOTCONN")
+    expect(socket.closedByClient?.reason).toBe("signed out")
+  })
+
+  it("an eager link signs back in with a new session", async () => {
+    const a = fakeAuth()
+    const { net } = await connected({ auth: a.auth, connect: "eager" }, { capabilities: ["auth"] })
+    a.push(undefined)
+    a.push({ token: "t4", expires: 0 })
+    const next = await net.next()
+    next.open()
+    const hello = paramsOf(await next.take())
+    expect(hello.token).toBe("t4")
+    expect(hello.session).toBeUndefined()
+  })
+
+  it("sends a token that arrived during the handshake once ready", async () => {
+    const a = fakeAuth()
+    const { client, net } = rig({ auth: a.auth })
+    const up = client.connect()
+    const socket = await net.next()
+    socket.open()
+    const hello = await socket.take()
+    a.push({ token: "t5", expires: 0 })
+    socket.receive(result(idOf(hello), helloResult({ capabilities: ["auth"] })))
+    await up
+    const frame = await socket.take()
+    expect(methodOf(frame)).toBe("rite.auth")
+    expect(paramsOf(frame)).toEqual({ token: "t5" })
+  })
+
+  it("tries a failed rite.auth again after the rate limit", async () => {
+    const a = fakeAuth()
+    const { socket, clock } = await connected({ auth: a.auth }, { capabilities: ["auth"] })
+    a.push({ token: "t6", expires: 0 })
+    const first = await socket.take()
+    socket.receive(failure(idOf(first), -32003, "authentication unavailable"))
+    await settle()
+    expect(socket.untaken).toEqual([])
+    await clock.tick(RENEW_RETRY_MS)
+    const again = await socket.take()
+    expect(paramsOf(again)).toEqual({ token: "t6" })
   })
 })

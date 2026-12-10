@@ -4,6 +4,7 @@
 import type { RiteError, TermSize } from "../contracts.js"
 import { backoffDelay, NO_RETRY_CODES } from "./backoff.js"
 import { type Hello, parseHello } from "./parse.js"
+import type { RemoteAuth } from "./options.js"
 import type { HelloParams } from "./protocol.gen.js"
 import {
   canceled, CLIENT_VERSION, type Clock, errorFromResponse, isRecord, messageOf, notConnected,
@@ -12,11 +13,15 @@ import {
 
 /** From opening the socket to the rite.hello result. */
 export const HELLO_TIMEOUT_MS = 10_000
+/** After a failed rite.auth: the server takes one per 10 s. */
+export const RENEW_RETRY_MS = 10_000
 
 export interface LinkConfig {
   url: string
   /** Called on every connection attempt. */
   token: () => string | Promise<string>
+  /** Tokens that change while connected. */
+  auth?: RemoteAuth
   /** Stay connected: reconnect after a retryable close, never disconnect when idle. */
   eager: boolean
   /** Capabilities sent in rite.hello. */
@@ -100,9 +105,77 @@ export class Link {
   private lastActivity = 0
   private known: Hello | undefined
   private session: string | undefined
+  private readonly unsubscribe: (() => void) | undefined
+  private retryRenew: unknown
+  /** The token the connection holds: sent in rite.hello or accepted by rite.auth. */
+  private held: string | undefined
+  /** The newest token from auth, when it differs from held. */
+  private latest: string | undefined
+  /** A rite.auth is in flight, or waiting to be tried again. */
+  private renewing = false
+  /** Bumped when the socket is let go, so a renewal for it changes nothing after. */
+  private renewal = 0
 
   constructor(cfg: LinkConfig) {
     this.cfg = cfg
+    this.unsubscribe = cfg.auth?.subscribe((state) => {
+      if (state === undefined) this.signedOut()
+      else this.tokenChanged(state.token)
+    })
+  }
+
+  private tokenChanged(token: string): void {
+    this.latest = token
+    if (this.state === "idle" && this.cfg.eager) this.schedule()
+    if (this.state === "ready") this.renew()
+  }
+
+  /** Sends the newest token to a server that takes rite.auth, trying again after a failure. */
+  private renew(): void {
+    const token = this.latest
+    if (this.renewing || token === undefined || token === this.held) return
+    // A server without it does not end connections on expiry: the next connection sends the new token.
+    if (this.known?.capabilities.includes("auth") !== true) return
+    this.renewing = true
+    const renewal = this.renewal
+    this.exchange("rite.auth", { token }).then(
+      () => {
+        if (renewal !== this.renewal) return
+        this.renewing = false
+        this.held = token
+        this.renew()
+      },
+      () => {
+        if (renewal !== this.renewal) return
+        // Refused, rate limited, or the provider was down: the old token holds until it expires
+        // (the server then closes with 4002). Try again after the server's rate limit.
+        this.retryRenew = this.cfg.clock.setTimeout(() => {
+          this.renewing = false
+          this.renew()
+        }, RENEW_RETRY_MS)
+      },
+    )
+  }
+
+  /** Ends the connection and any attempt; the next sign-in starts a new session. */
+  private signedOut(): void {
+    if (this.state === "disposed") return
+    const wasReady = this.state === "ready"
+    this.generation++
+    this.cfg.clock.clearTimeout(this.retryTimer)
+    this.retryTimer = undefined
+    this.hangUp("signed out")
+    this.state = "idle"
+    this.session = undefined
+    this.held = undefined
+    this.latest = undefined
+    this.resetRenewal()
+    const error = notConnected("signed out")
+    this.failPending(error)
+    const attempt = this.attempt
+    this.attempt = undefined
+    attempt?.reject(error)
+    if (wasReady) this.cfg.onDown()
   }
 
   get ready(): boolean {
@@ -147,6 +220,7 @@ export class Link {
   dispose(): void {
     if (this.state === "disposed") return
     this.state = "disposed"
+    this.unsubscribe?.()
     this.generation++
     this.cfg.clock.clearTimeout(this.retryTimer)
     this.retryTimer = undefined
@@ -207,7 +281,10 @@ export class Link {
       this.failed(notConnected("hello timed out"), true)
     }, HELLO_TIMEOUT_MS)
     socket.addEventListener("open", () => {
-      if (this.socket === socket) this.sendHello(socket, token)
+      if (this.socket === socket) {
+        this.held = token
+        this.sendHello(socket, token)
+      }
     })
     socket.addEventListener("message", (event) => {
       if (this.socket === socket) this.receive(event.data)
@@ -257,6 +334,8 @@ export class Link {
     this.state = "ready"
     this.cfg.onUp(hello)
     this.armIdle(this.idleMs())
+    // A token that arrived during the handshake.
+    this.renew()
     const attempt = this.attempt
     this.attempt = undefined
     attempt?.resolve()
@@ -278,6 +357,8 @@ export class Link {
     // Unauthorized covers a session bound to another principal: start a new one next time.
     if (code === 4001) this.session = undefined
     const retry = !NO_RETRY_CODES.has(code)
+    // Reauthenticate: the token expired or the principal changed. Connect again at once, with a new token.
+    const reauthenticate = code === 4002
     const error = notConnected(`connection closed (${code})`)
     if (this.state !== "ready") {
       this.failed(error, retry)
@@ -285,7 +366,7 @@ export class Link {
     }
     this.release()
     this.state = "idle"
-    this.backOff()
+    if (!reauthenticate) this.backOff()
     this.failPending(error)
     this.cfg.onDown()
     if (retry && this.cfg.eager) this.schedule()
@@ -300,11 +381,19 @@ export class Link {
   private release(): SocketLike | undefined {
     const socket = this.socket
     this.socket = undefined
+    this.resetRenewal()
     this.cfg.clock.clearTimeout(this.helloTimer)
     this.cfg.clock.clearTimeout(this.idleTimer)
     this.helloTimer = undefined
     this.idleTimer = undefined
     return socket
+  }
+
+  private resetRenewal(): void {
+    this.renewal++
+    this.renewing = false
+    this.cfg.clock.clearTimeout(this.retryRenew)
+    this.retryRenew = undefined
   }
 
   private hangUp(reason: string): void {

@@ -47,6 +47,17 @@ type conn struct {
 	closeOnce   sync.Once
 	closeCode   websocket.StatusCode
 	closeReason string
+	// Set before closeAfterQueued queues its nil message, which the writer
+	// takes as the close once everything before it is written.
+	drainCode   websocket.StatusCode
+	drainReason string
+	// halted: the token expired or changed; requests are refused until the
+	// connection closes.
+	halted atomic.Bool
+	// authing: a rite.auth is being checked.
+	authing atomic.Bool
+	// renewed is the expiry of the token rite.auth last accepted.
+	renewed atomic.Pointer[time.Time]
 
 	preAuth sync.Once // releases the address's pre-auth slot
 
@@ -72,7 +83,14 @@ type conn struct {
 	lastPid int64
 	idle    timer
 	ping    timer
-	down    bool
+	expiry  timer
+	// expiryGen names the current expiry timer, so a superseded one that
+	// already fired does nothing.
+	expiryGen uint64
+	revoke    timer
+	down      bool
+	// lastAuth is when the last rite.auth arrived.
+	lastAuth time.Time
 }
 
 // base is the upgrade request's context: its values reach Authenticate, its
@@ -138,6 +156,13 @@ func (c *conn) send(msg []byte, stop <-chan struct{}) error {
 	}
 }
 
+// closeAfterQueued closes the connection once the messages queued before
+// this call are written.
+func (c *conn) closeAfterQueued(code websocket.StatusCode, reason string) {
+	c.drainCode, c.drainReason = code, reason
+	_ = c.send(nil, nil)
+}
+
 func (c *conn) reply(id int64, result any, rerr *rpcError) {
 	if rerr != nil {
 		_ = c.send(encodeError(&id, rerr), nil)
@@ -162,6 +187,11 @@ func (c *conn) writeLoop() {
 		case <-c.ctx.Done():
 			return
 		case msg := <-c.out:
+			if msg == nil {
+				c.close(c.drainCode, c.drainReason)
+				c.closeHandshake()
+				return
+			}
 			// Noted before the write, so the client cannot hold a message
 			// the idle check has not counted.
 			c.touch()
@@ -262,18 +292,12 @@ func (c *conn) handshake() bool {
 		return false
 	}
 
-	ctx, cancel := context.WithTimeout(c.ctx, authTimeout)
-	principal, err := c.srv.auth(ctx, *p.Token)
-	timedOut := errors.Is(ctx.Err(), context.DeadlineExceeded)
-	cancel()
+	principal, unavailable, err := c.checkToken(*p.Token)
 	switch {
-	case err == nil:
-	case timedOut || errors.Is(err, errAuthPanic) || errors.Is(err, ErrUnavailable):
-		c.log.Error("rite authentication failed to answer", slog.Any("error", err))
+	case unavailable:
 		c.close(closeServerError, "authentication unavailable")
 		return false
-	default:
-		c.log.Info("rite authentication refused", slog.Any("error", err))
+	case err != nil || c.revokedNow(principal.ID):
 		c.close(closeUnauthorized, "unauthorized")
 		return false
 	}
@@ -312,6 +336,8 @@ func (c *conn) handshake() bool {
 	}
 	c.armIdle(c.limits.IdleTimeout)
 	c.armPing()
+	c.armExpiry(principal.Expires)
+	c.armRevoke()
 	return true
 }
 
@@ -330,6 +356,7 @@ func (c *conn) helloReply(id int64, session string, resumed, schemas bool) []byt
 		if c.screen {
 			caps = append(caps, CapTermScreen)
 		}
+		caps = append(caps, CapAuth)
 		return encodeResult(&id, helloResult{
 			Session:      session,
 			Resumed:      resumed,
@@ -376,6 +403,13 @@ func (c *conn) readLoop() {
 
 func (c *conn) dispatch(data []byte) {
 	req, rerr := parseRequest(data)
+	if c.halted.Load() {
+		// The token expired or changed: nothing more runs on it.
+		if rerr == nil && req != nil && req.ID != nil {
+			c.reply(*req.ID, nil, errUnauthorized)
+		}
+		return
+	}
 	switch {
 	case rerr != nil:
 		_ = c.send(encodeError(nil, rerr), nil)
@@ -442,6 +476,8 @@ func (c *conn) requested(id int64, method string, raw json.RawMessage) {
 	case "proc.start":
 		// In order with the stdin and signals that follow it.
 		c.startProc(id, raw)
+	case "rite.auth":
+		c.reauthenticate(id, raw)
 	default:
 		c.reply(id, nil, errMethodNotFound)
 	}
@@ -621,6 +657,12 @@ func (c *conn) teardown() {
 	}
 	if c.ping != nil {
 		c.ping.Stop()
+	}
+	if c.expiry != nil {
+		c.expiry.Stop()
+	}
+	if c.revoke != nil {
+		c.revoke.Stop()
 	}
 	c.mu.Unlock()
 

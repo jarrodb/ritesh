@@ -203,6 +203,7 @@ export interface HelloOverrides {
   limits?: Partial<World["limits"]>
   /** Commands whose descriptors say allKeys. */
   allKeys?: string[]
+  capabilities?: string[]
 }
 
 /** The rite.hello result the conformance server gives for protocol/world.json. */
@@ -214,7 +215,7 @@ export function helloResult(overrides: HelloOverrides = {}): Record<string, unkn
       name, summary, usage, ...(flags ? { flags } : {}), ...(overrides.allKeys?.includes(name) ? { allKeys: true } : {}),
     })),
     limits: { ...world.limits, ...overrides.limits },
-    capabilities: [],
+    capabilities: overrides.capabilities ?? [],
   }
 }
 
