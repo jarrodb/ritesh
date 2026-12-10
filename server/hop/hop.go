@@ -40,8 +40,14 @@ type Options struct {
 	// required.
 	Sensor func(server.Principal) string
 	// Allow, when set, says whether a principal may open program on sensor
-	// with input; its error is shown to them. Nil allows every open.
+	// with input; its error is shown to them. It is asked again on attach
+	// (input nil) and for each session sessions lists, so taking access
+	// away takes the sessions too. Nil allows every open.
 	Allow func(ctx context.Context, p server.Principal, sensor, program string, input json.RawMessage) error
+	// Owner names who owns the sessions a principal opens: only they list
+	// and attach them. It must name the person, not where they connect
+	// from. Nil uses the principal's ID; "" refuses ssh.
+	Owner func(server.Principal) string
 }
 
 func (o Options) tenant(p server.Principal) string {
@@ -49,6 +55,27 @@ func (o Options) tenant(p server.Principal) string {
 		return o.Tenant(p)
 	}
 	return p.Attrs["tenant"]
+}
+
+func (o Options) owner(p server.Principal) string {
+	if o.Owner != nil {
+		return o.Owner(p)
+	}
+	return p.ID
+}
+
+// allowed is the sessions o.Allow still lets p reach.
+func (o Options) allowed(ctx context.Context, p server.Principal, list []hub.Session) []hub.Session {
+	if o.Allow == nil {
+		return list
+	}
+	out := list[:0:0]
+	for _, s := range list {
+		if o.Allow(ctx, p, s.Sensor, s.Program, nil) == nil {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // Commands returns ssh, attach, and sessions.
@@ -133,7 +160,12 @@ func (o Options) runSSH(ctx context.Context, p *server.Proc) int {
 		}
 	}
 	cols, rows := p.Size()
-	a, err := o.Hub.Open(ctx, o.tenant(p.Principal), sensor, p.Principal.ID, SSHProgram, input, cols, rows)
+	owner := o.owner(p.Principal)
+	if owner == "" {
+		_, _ = fmt.Fprintln(p.Stderr, "ssh: sign in to use ssh")
+		return 1
+	}
+	a, err := o.Hub.Open(ctx, o.tenant(p.Principal), sensor, owner, SSHProgram, input, cols, rows)
 	if err != nil {
 		_, _ = fmt.Fprintf(p.Stderr, "ssh: %v\n", err)
 		return 1
@@ -146,7 +178,12 @@ func (o Options) runAttach(ctx context.Context, p *server.Proc) int {
 		_, _ = fmt.Fprintln(p.Stderr, "usage: attach [session]")
 		return 2
 	}
-	list := o.Hub.Sessions(ctx, o.tenant(p.Principal), p.Principal.ID)
+	owner := o.owner(p.Principal)
+	if owner == "" {
+		_, _ = fmt.Fprintln(p.Stderr, "attach: sign in to attach")
+		return 1
+	}
+	list := o.allowed(ctx, p.Principal, o.Hub.Sessions(ctx, o.tenant(p.Principal), owner))
 	var pick *hub.Session
 	switch {
 	case len(p.Args) == 2:
@@ -176,7 +213,7 @@ func (o Options) runAttach(ctx context.Context, p *server.Proc) int {
 		return 1
 	}
 	cols, rows := p.Size()
-	a, err := o.Hub.Attach(ctx, o.tenant(p.Principal), pick.Sensor, p.Principal.ID, pick.ID, cols, rows)
+	a, err := o.Hub.Attach(ctx, o.tenant(p.Principal), pick.Sensor, owner, pick.ID, cols, rows)
 	if err != nil {
 		_, _ = fmt.Fprintf(p.Stderr, "attach: %v\n", err)
 		return 1
@@ -185,7 +222,11 @@ func (o Options) runAttach(ctx context.Context, p *server.Proc) int {
 }
 
 func (o Options) runSessions(ctx context.Context, p *server.Proc) int {
-	list := o.Hub.Sessions(ctx, o.tenant(p.Principal), p.Principal.ID)
+	owner := o.owner(p.Principal)
+	var list []hub.Session
+	if owner != "" {
+		list = o.allowed(ctx, p.Principal, o.Hub.Sessions(ctx, o.tenant(p.Principal), owner))
+	}
 	if len(list) == 0 {
 		_, _ = fmt.Fprintln(p.Stdout, "no sessions")
 		return 0

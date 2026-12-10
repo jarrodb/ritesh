@@ -211,12 +211,16 @@ func run(ctx context.Context, cmd server.Command, args ...string) *proc {
 }
 
 func runSized(ctx context.Context, cmd server.Command, cols, rows int, args ...string) *proc {
+	return runAs(ctx, cmd, server.Principal{ID: "alice", Attrs: map[string]string{"tenant": "tj"}}, cols, rows, args...)
+}
+
+func runAs(ctx context.Context, cmd server.Command, who server.Principal, cols, rows int, args ...string) *proc {
 	r, w := io.Pipe()
 	context.AfterFunc(ctx, func() { _ = w.Close() })
 	x := &proc{stdin: w, out: &buffer{}, errOut: &buffer{}, code: make(chan int, 1)}
 	x.p = &server.Proc{Args: append([]string{cmd.Name}, args...), Stdin: r, Stdout: x.out, Stderr: x.errOut,
 		TTY:       server.TTY{Cols: cols, Rows: rows, Stdin: server.StdioTTY, Stdout: server.StdioTTY, Stderr: server.StdioTTY, Screen: true},
-		Principal: server.Principal{ID: "alice", Attrs: map[string]string{"tenant": "tj"}}}
+		Principal: who}
 	go func() { x.code <- cmd.Run(ctx, x.p) }()
 	return x
 }
@@ -556,5 +560,85 @@ func TestSSHPromptTimesOut(t *testing.T) {
 	code, err := prog.Wait()
 	if code != 255 || !errors.Is(err, errAborted) || !strings.Contains(out.String(), "password: ") {
 		t.Fatalf("code %d err %v out %q", code, err, out.String())
+	}
+}
+
+// Sessions belong to the person Owner names, not to where they connect from:
+// two people behind one address see and attach only their own, and access
+// taken away by Allow takes the sessions too.
+func TestSessionsAreThePersons(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	log := slog.New(slog.DiscardHandler)
+	_, clientKey, _ := ed25519.GenerateKey(rand.Reader)
+	clientSigner, _ := ssh.NewSignerFromKey(clientKey)
+	srv := newSSHServer(t, clientSigner.PublicKey())
+	host, port, _ := net.SplitHostPort(srv.addr)
+	_, hubKey, _ := ed25519.GenerateKey(rand.Reader)
+	hs := httptest.NewServer(nil)
+	t.Cleanup(hs.Close)
+	h := hub.New(hub.Options{Key: hubKey, Origin: hs.URL, Store: hub.NewFileStore(filepath.Join(t.TempDir(), "hub.json")), Log: log})
+	hs.Config.Handler = h
+	go h.Start(ctx)
+	tok, _ := h.NewToken(ctx, "tj", 1, time.Hour, "test")
+	_, sensorKey, _ := ed25519.GenerateKey(rand.Reader)
+	go func() {
+		_ = sensor.Run(ctx, sensor.Options{Hub: hs.URL, HubKeys: []ed25519.PublicKey{hubKey.Public().(ed25519.PublicKey)}, Key: sensorKey,
+			Registry: tool.NewRegistry(), Join: tok.Token, Name: "box", Out: io.Discard, Log: log, Version: "test",
+			Programs: map[string]sensor.Starter{SSHProgram: SSH(SSHOptions{
+				Auth: func(context.Context, string, string, SSHInput) ([]ssh.AuthMethod, error) {
+					return []ssh.AuthMethod{ssh.PublicKeys(clientSigner)}, nil
+				},
+				HostKey: ssh.FixedHostKey(srv.hostKey),
+			})}})
+	}()
+	waitFor(t, func() bool { s, ok := h.Sensor(ctx, "tj", "box"); return ok && s.Online && len(s.Programs) == 1 },
+		func() string { return "sensor box online with ssh" })
+
+	var revoked sync.Map
+	cmds := map[string]server.Command{}
+	for _, c := range Commands(Options{Hub: h, Sensor: func(server.Principal) string { return "box" },
+		Owner: func(p server.Principal) string { return p.Attrs["sub"] },
+		Allow: func(_ context.Context, p server.Principal, _, _ string, _ json.RawMessage) error {
+			if _, gone := revoked.Load(p.Attrs["sub"]); gone {
+				return errors.New("no longer an admin")
+			}
+			return nil
+		}}) {
+		cmds[c.Name] = c
+	}
+	// Two people, one address.
+	as := func(sub string) server.Principal {
+		return server.Principal{ID: "visitor:192.0.2.7", Attrs: map[string]string{"tenant": "tj", "sub": sub}}
+	}
+	bob, carol := as("bob"), as("carol")
+
+	b := runAs(ctx, cmds["ssh"], bob, 80, 24, "-p", port, "me@"+host)
+	b.see(t, "welcome")
+	_, _ = io.WriteString(b.stdin, "\r~.")
+	b.exit(t)
+
+	if x := runAs(ctx, cmds["sessions"], carol, 80, 24); x.exit(t) != 0 || !strings.Contains(x.out.String(), "no sessions") {
+		t.Fatalf("carol sees bob's sessions: %q", x.out.String())
+	}
+	if x := runAs(ctx, cmds["attach"], carol, 80, 24); x.exit(t) == 0 {
+		t.Fatalf("carol attached bob's session: %q", x.out.String())
+	}
+	if x := runAs(ctx, cmds["sessions"], bob, 80, 24); x.exit(t) != 0 || !strings.Contains(x.out.String(), "box") {
+		t.Fatalf("bob's sessions: %q", x.out.String())
+	}
+
+	// Access taken away: bob's session is not listed or attached.
+	revoked.Store("bob", true)
+	if x := runAs(ctx, cmds["sessions"], bob, 80, 24); x.exit(t) != 0 || !strings.Contains(x.out.String(), "no sessions") {
+		t.Fatalf("revoked bob still lists: %q", x.out.String())
+	}
+	if x := runAs(ctx, cmds["attach"], bob, 80, 24); x.exit(t) == 0 {
+		t.Fatal("revoked bob attached")
+	}
+
+	// No person, no ssh.
+	if x := runAs(ctx, cmds["ssh"], as(""), 80, 24, "-p", port, "me@"+host); x.exit(t) == 0 || !strings.Contains(x.errOut.String(), "sign in") {
+		t.Fatalf("an empty owner opened: %q", x.errOut.String())
 	}
 }
