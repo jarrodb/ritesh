@@ -126,8 +126,13 @@ func (ti *testIssuer) sign(kid string, alg jose.SignatureAlgorithm, claims map[s
 
 func signWith(t *testing.T, alg jose.SignatureAlgorithm, key any, kid string, claims map[string]any) string {
 	t.Helper()
+	return signTyped(t, "at+jwt", alg, key, kid, claims)
+}
+
+func signTyped(t *testing.T, typ jose.ContentType, alg jose.SignatureAlgorithm, key any, kid string, claims map[string]any) string {
+	t.Helper()
 	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: alg, Key: key},
-		(&jose.SignerOptions{}).WithType("JWT").WithHeader("kid", kid))
+		(&jose.SignerOptions{}).WithType(typ).WithHeader("kid", kid))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -551,5 +556,39 @@ func TestLookup(t *testing.T) {
 		if string(got) != string(w) {
 			t.Errorf("lookup(%q) = %s, want %s", path, got, w)
 		}
+	}
+}
+
+func TestAccessTokens(t *testing.T) {
+	ti := newTestIssuer(t)
+	key := func() any { ti.mu.Lock(); defer ti.mu.Unlock(); return ti.private["k1"] }()
+	idToken := signTyped(t, "JWT", jose.RS256, key, "k1", ti.claims(nil))
+	strict := newAuth(t, ti, ti.config(nil))
+	untyped := newAuth(t, ti, ti.config(func(is *Issuer) { is.UntypedAccessTokens = true }))
+	scoped := func(over map[string]any) string { return ti.sign("k1", jose.RS256, ti.claims(over)) }
+	tests := []struct {
+		name string
+		auth func(context.Context, string) (server.Principal, error)
+		tok  string
+		ok   bool
+	}{
+		{"untyped refused", strict.Authenticate, idToken, false},
+		{"untyped allowed", untyped.Authenticate, idToken, true},
+		{"for its audience", strict.For("https://hop.example.com"), scoped(nil), true},
+		{"for another audience", strict.For("https://mcp.example.com"), scoped(nil), false},
+		{"scope string", strict.For("https://hop.example.com", "ssh"), scoped(map[string]any{"scope": "openid ssh"}), true},
+		{"scp list", strict.For("https://hop.example.com", "ssh"), scoped(map[string]any{"scp": []string{"ssh"}}), true},
+		{"scope missing", strict.For("https://hop.example.com", "ssh"), scoped(map[string]any{"scope": "openid"}), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p, err := tt.auth(context.Background(), tt.tok)
+			if (err == nil) != tt.ok {
+				t.Fatalf("err %v, want ok %v", err, tt.ok)
+			}
+			if tt.ok && !p.Expires.Equal(now.Add(10*time.Minute)) {
+				t.Errorf("expires %v, want %v", p.Expires, now.Add(10*time.Minute))
+			}
+		})
 	}
 }

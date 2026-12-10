@@ -177,7 +177,7 @@ func TestHelloResult(t *testing.T) {
 			},
 			msg{"name": "alpha", "summary": "", "usage": "", "allKeys": true},
 		},
-		"capabilities": []any{},
+		"capabilities": []any{CapAuth},
 		"motd":         "welcome to the sandbox",
 	}
 	delete(hello, "session")

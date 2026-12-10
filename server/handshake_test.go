@@ -288,9 +288,9 @@ func TestHelloToolSchemas(t *testing.T) {
 		schemas bool
 		caps    []string
 	}{
-		{"not asked", small, false, false, []string{CapToolJSON, CapToolJSONL}},
-		{"asked", small, true, true, []string{CapToolSchema, CapToolJSON, CapToolJSONL}},
-		{"asked, too big for a message", big, true, false, []string{CapToolJSON, CapToolJSONL}},
+		{"not asked", small, false, false, []string{CapToolJSON, CapToolJSONL, CapAuth}},
+		{"asked", small, true, true, []string{CapToolSchema, CapToolJSON, CapToolJSONL, CapAuth}},
+		{"asked, too big for a message", big, true, false, []string{CapToolJSON, CapToolJSONL, CapAuth}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

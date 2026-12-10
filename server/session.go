@@ -17,6 +17,10 @@ type Principal struct {
 	// Attrs carries what the host wants its commands to know, such as a
 	// tenant or a role. The server does not read it.
 	Attrs map[string]string
+	// Expires is when the token stops being good; zero for never. A
+	// connection whose token expires with no rite.auth replacing it is
+	// closed with 4002, and the client connects again with a new token.
+	Expires time.Time
 }
 
 // Errors from Session.Notify.
@@ -53,6 +57,8 @@ func (s Session) Principal() Principal {
 	if s.s == nil {
 		return Principal{}
 	}
+	s.s.store.mu.Lock()
+	defer s.s.store.mu.Unlock()
 	return s.s.principal
 }
 
@@ -188,6 +194,8 @@ func (st *sessionStore) attach(c *conn, p Principal, resume string, now time.Tim
 		previous = s.conn
 		s.conn = c
 		s.expires = time.Time{}
+		// The new token's: its attributes may have changed since.
+		s.principal = p
 		return s, true, previous, nil
 	}
 
@@ -210,6 +218,16 @@ func (st *sessionStore) detach(s *session, c *conn, now time.Time) {
 	if s.conn == c {
 		s.conn = nil
 		s.expires = now.Add(sessionTTL)
+	}
+}
+
+// setExpires records a replaced token's expiry, unless another connection
+// has taken the session over.
+func (st *sessionStore) setExpires(s *session, c *conn, t time.Time) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if s.conn == c {
+		s.principal.Expires = t
 	}
 }
 

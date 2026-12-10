@@ -13,6 +13,11 @@ const (
 	codeMethodNotFound = -32601
 	codeInvalidParams  = -32602
 	codeApp            = -32000
+	// rite.auth: the token was refused, the provider did not answer, or
+	// tokens came too often.
+	codeUnauthorized = -32001
+	codeUnavailable  = -32003
+	codeRateLimited  = -32029
 )
 
 // errno is one of the error names the client understands
@@ -60,6 +65,9 @@ var (
 	errInvalidRequest = &rpcError{Code: codeInvalidRequest, Message: "invalid request"}
 	errMethodNotFound = &rpcError{Code: codeMethodNotFound, Message: "method not found"}
 	errInvalidParams  = &rpcError{Code: codeInvalidParams, Message: "invalid params"}
+	errUnauthorized   = &rpcError{Code: codeUnauthorized, Message: "unauthorized"}
+	errUnavailable    = &rpcError{Code: codeUnavailable, Message: "authentication unavailable"}
+	errRateLimited    = &rpcError{Code: codeRateLimited, Message: "rate limited"}
 )
 
 // appError is an application error without a path.

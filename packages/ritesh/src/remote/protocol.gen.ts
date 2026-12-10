@@ -14,6 +14,13 @@ export type Rite1Message =
     }
   | {
       jsonrpc: "2.0"
+      method: "rite.auth"
+      params: AuthParams
+      id: number
+      [k: string]: unknown
+    }
+  | {
+      jsonrpc: "2.0"
       method: "fs.stat"
       params: PathParams
       id: number
@@ -161,6 +168,8 @@ export interface Rite1 {
   errno?: Errno
   HelloParams?: HelloParams
   HelloResult?: HelloResult
+  AuthParams?: AuthParams
+  AuthResult?: AuthResult
   PathParams?: PathParams
   StatResult?: StatResult
   ListResult?: ListResult
@@ -195,6 +204,16 @@ export interface HelloParams {
     [k: string]: unknown
   }
   capabilities: string[]
+  [k: string]: unknown
+}
+/**
+ * A new token for the connection's principal. Sent only to a server with capability auth.
+ *
+ * This interface was referenced by `Rite1`'s JSON-Schema
+ * via the `definition` "AuthParams".
+ */
+export interface AuthParams {
+  token: string
   [k: string]: unknown
 }
 /**
@@ -370,6 +389,17 @@ export interface HelloResult {
   }
   capabilities: string[]
   motd?: string
+  [k: string]: unknown
+}
+/**
+ * This interface was referenced by `Rite1`'s JSON-Schema
+ * via the `definition` "AuthResult".
+ */
+export interface AuthResult {
+  /**
+   * The new token's expiry in Unix seconds; 0 for never.
+   */
+  expires: number
   [k: string]: unknown
 }
 /**

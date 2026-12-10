@@ -10,6 +10,12 @@
       "result": "HelloResult",
       "direction": "c2s"
     },
+    "rite.auth": {
+      "kind": "request",
+      "params": "AuthParams",
+      "result": "AuthResult",
+      "direction": "c2s"
+    },
     "fs.stat": {
       "kind": "request",
       "params": "PathParams",
@@ -101,6 +107,29 @@
         },
         "params": {
           "$ref": "#/$defs/HelloParams"
+        },
+        "id": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "method",
+        "params",
+        "id"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "method": {
+          "const": "rite.auth"
+        },
+        "params": {
+          "$ref": "#/$defs/AuthParams"
         },
         "id": {
           "type": "integer"
@@ -637,6 +666,31 @@
         "commands",
         "limits",
         "capabilities"
+      ]
+    },
+    "AuthParams": {
+      "type": "object",
+      "description": "A new token for the connection's principal. Sent only to a server with capability auth.",
+      "properties": {
+        "token": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "token"
+      ]
+    },
+    "AuthResult": {
+      "type": "object",
+      "properties": {
+        "expires": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The new token's expiry in Unix seconds; 0 for never."
+        }
+      },
+      "required": [
+        "expires"
       ]
     },
     "PathParams": {
