@@ -11,7 +11,7 @@
 
 rite has its own small language: quoting, `|`, `&&`, `||`, `;`, redirects into an in-memory filesystem (the user's home can persist across visits), `$VARS`, globs, and aliases. It is not bash; see [docs/language.md](docs/language.md).
 
-> Status: 0.7.10.
+> Status: 0.7.11.
 
 ## Use
 
