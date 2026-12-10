@@ -84,7 +84,7 @@ Built on the MCP Go SDK's `auth` package, which `server/tool` already depends on
 - `signin({ server })` reads `/.well-known/rite-signin` (https only) and the issuer's discovery document, checked against the issuer URL.
 - `auth.login({ issuer, organization })` stores one transaction in `sessionStorage` (issuer, random `state`, `nonce`, PKCE verifier, redirect URI, expiry 10 minutes) and redirects with `resource` set to the audience.
 - On return it accepts only a pending, unexpired transaction whose `state` matches, checks `iss` in the response (RFC 9207) against the transaction's issuer, exchanges the code once, deletes the transaction, and removes `code` and `state` from the URL with `history.replaceState`.
-- `auth.token()` returns the access token, refreshing 60 seconds before expiry. Refreshes are serialized: one in flight, shared by callers. A refused refresh clears the tokens and calls `onChange` signed out.
+- `auth.token()` returns the access token, refreshing 60 seconds before expiry, with the refresh token kept where `storage` says (see Decisions). Refreshes are serialized: one in flight, shared by callers. A refused refresh clears the tokens and calls `onChange` signed out.
 - `auth.logout()` disposes the remotes that use it (closing their sockets), revokes the refresh token at the provider's revocation endpoint when it has one, clears the tokens, then goes to the end-session endpoint. A failed revocation does not stop the sign-out.
 - `auth.principal` gives the claims the app shows; `auth.subscribe` gives each new token and its expiry, and `undefined` on sign-out, as `remote` expects.
 
@@ -114,7 +114,13 @@ remote({ at: "/hub", url: "wss://hub.example/rite", auth })
 
 ## Decisions
 
-- The refresh token lives in `sessionStorage`, with rotation and reuse detection at the provider: a reload keeps the sign-in and closing the tab ends it. Script injected into the page can read it there, as it could read memory; the page's content security policy is the defense. Memory alone signs the person in again on every reload; `localStorage` keeps them signed in across tabs and restarts at more exposure.
+<<<<<<< claude (2026-12-09)
+The refresh token lives in `sessionStorage`, with rotation and reuse detection at the provider: a reload keeps the sign-in and closing the tab ends it.
+||| user (2026-12-10)
+Refresh tokens for long sign-ins, or configurable.
+=======
+`signin({ storage })` picks where the refresh token lives: `"local"` (default: signed in across tabs and restarts), `"session"` (until the tab closes), or `"memory"` (until reload). How long a sign-in lasts is the provider's refresh token lifetime (for Auth0, its absolute and inactivity lifetimes, set per application), not ritesh's. Rotation and reuse detection at the provider are required: a stolen refresh token is refused once the real one is used. Access tokens stay short (10 minutes), so revocation still takes effect within one refresh. Script injected into the page can read any of the three; the page's content security policy is the defense.
+>>>>>>> resolved
 - Tokens from the provider, checked by `server/oidc`, over sessions run by each app: one check for the terminal and MCP, and no session state to keep.
 - Sign-in in the browser with PKCE over a server callback: it works for a static site and needs no client secret.
 - A changed role reconnects (4002) over updating a live connection: commands are listed at hello, and a reconnect lists them again with no new protocol.
