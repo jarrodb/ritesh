@@ -225,6 +225,9 @@ func runAs(ctx context.Context, cmd server.Command, who server.Principal, cols, 
 	return x
 }
 
+// send types s.
+func (x *proc) send(s string) { _, _ = io.WriteString(x.stdin, s) }
+
 func (x *proc) see(t *testing.T, s string) {
 	t.Helper()
 	waitFor(t, func() bool { return strings.Contains(x.out.String(), s) },
@@ -242,20 +245,29 @@ func (x *proc) exit(t *testing.T) int {
 	}
 }
 
-func TestSSHEndToEnd(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	log := slog.New(slog.DiscardHandler)
-
-	// The sensor's own key logs in; the host key is pinned.
-	_, clientKey, _ := ed25519.GenerateKey(rand.Reader)
-	clientSigner, err := ssh.NewSignerFromKey(clientKey)
+// newSigner returns a fresh ssh key, as the sensor's own login.
+func newSigner(t *testing.T) ssh.Signer {
+	t.Helper()
+	_, k, _ := ed25519.GenerateKey(rand.Reader)
+	signer, err := ssh.NewSignerFromKey(k)
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := newSSHServer(t, clientSigner.PublicKey())
-	host, port, _ := net.SplitHostPort(srv.addr)
+	return signer
+}
 
+func keyAuth(s ssh.Signer) func(context.Context, string, string, SSHInput) ([]ssh.AuthMethod, error) {
+	return func(context.Context, string, string, SSHInput) ([]ssh.AuthMethod, error) {
+		return []ssh.AuthMethod{ssh.PublicKeys(s)}, nil
+	}
+}
+
+// startBox runs a hub in tenant tj and a sensor on it, box, that runs the
+// ssh program with so. It returns once box is online.
+func startBox(t *testing.T, so SSHOptions) *hub.Hub {
+	t.Helper()
+	ctx := t.Context()
+	log := slog.New(slog.DiscardHandler)
 	_, hubKey, _ := ed25519.GenerateKey(rand.Reader)
 	hs := httptest.NewServer(nil)
 	t.Cleanup(hs.Close)
@@ -266,38 +278,54 @@ func TestSSHEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	var allowed []string
-	var amu sync.Mutex
 	_, sensorKey, _ := ed25519.GenerateKey(rand.Reader)
 	go func() {
 		_ = sensor.Run(ctx, sensor.Options{Hub: hs.URL, HubKeys: []ed25519.PublicKey{hubKey.Public().(ed25519.PublicKey)}, Key: sensorKey,
 			Registry: tool.NewRegistry(), Join: tok.Token, Name: "box", Out: io.Discard, Log: log, Version: "test",
-			Programs: map[string]sensor.Starter{SSHProgram: SSH(SSHOptions{
-				Auth: func(context.Context, string, string, SSHInput) ([]ssh.AuthMethod, error) {
-					return []ssh.AuthMethod{ssh.PublicKeys(clientSigner)}, nil
-				},
-				HostKey: ssh.FixedHostKey(srv.hostKey),
-				Allow: func(owner, tenant string, _ SSHInput, addr net.Addr) error {
-					amu.Lock()
-					defer amu.Unlock()
-					allowed = append(allowed, owner+" "+tenant+" "+addr.String())
-					if addr.(*net.TCPAddr).Port == 1 {
-						return errors.New("not on the list")
-					}
-					return nil
-				},
-			})}})
+			Programs: map[string]sensor.Starter{SSHProgram: SSH(so)}})
 	}()
 	waitFor(t, func() bool {
 		s, ok := h.Sensor(ctx, "tj", "box")
 		return ok && s.Online && len(s.Programs) == 1
 	}, func() string { return "sensor box online with ssh" })
+	return h
+}
 
+// commands are the commands on h, by name, for people who connect from box.
+func commands(h *hub.Hub, o Options) map[string]server.Command {
+	o.Hub = h
+	o.Sensor = func(server.Principal) string { return "box" }
 	cmds := map[string]server.Command{}
-	for _, c := range Commands(Options{Hub: h, Sensor: func(server.Principal) string { return "box" }}) {
+	for _, c := range Commands(o) {
 		cmds[c.Name] = c
 	}
+	return cmds
+}
+
+func TestSSHEndToEnd(t *testing.T) {
+	ctx := t.Context()
+
+	// The sensor's own key logs in; the host key is pinned.
+	clientSigner := newSigner(t)
+	srv := newSSHServer(t, clientSigner.PublicKey())
+	host, port, _ := net.SplitHostPort(srv.addr)
+
+	var allowed []string
+	var amu sync.Mutex
+	h := startBox(t, SSHOptions{
+		Auth:    keyAuth(clientSigner),
+		HostKey: ssh.FixedHostKey(srv.hostKey),
+		Allow: func(owner, tenant string, _ SSHInput, addr net.Addr) error {
+			amu.Lock()
+			defer amu.Unlock()
+			allowed = append(allowed, owner+" "+tenant+" "+addr.String())
+			if addr.(*net.TCPAddr).Port == 1 {
+				return errors.New("not on the list")
+			}
+			return nil
+		},
+	})
+	cmds := commands(h, Options{})
 	if !cmds["ssh"].AllKeys || !cmds["attach"].AllKeys {
 		t.Fatal("ssh and attach must take all keys")
 	}
@@ -305,9 +333,9 @@ func TestSSHEndToEnd(t *testing.T) {
 	// ssh, type, ask the size.
 	s := run(ctx, cmds["ssh"], "-p", port, "me@"+host)
 	s.see(t, "welcome")
-	_, _ = io.WriteString(s.stdin, "hi\r")
+	s.send("hi\r")
 	s.see(t, "you said hi")
-	_, _ = io.WriteString(s.stdin, "size\r")
+	s.send("size\r")
 	s.see(t, "80x24")
 	amu.Lock()
 	if len(allowed) != 1 || allowed[0] != "alice tj 127.0.0.1:"+port {
@@ -316,7 +344,7 @@ func TestSSHEndToEnd(t *testing.T) {
 	amu.Unlock()
 
 	// Enter ~ . detaches; the session runs on.
-	_, _ = io.WriteString(s.stdin, "\r~.")
+	s.send("\r~.")
 	if code := s.exit(t); code != 0 {
 		t.Fatalf("detach exit %d; stderr %q", code, s.errOut.String())
 	}
@@ -332,9 +360,9 @@ func TestSSHEndToEnd(t *testing.T) {
 	// through, and exit ends it with the shell's status.
 	a := runSized(ctx, cmds["attach"], 120, 40)
 	a.see(t, "you said hi")
-	_, _ = io.WriteString(a.stdin, "size\r")
+	a.send("size\r")
 	a.see(t, "120x40")
-	_, _ = io.WriteString(a.stdin, "exit\r")
+	a.send("exit\r")
 	if code := a.exit(t); code != 7 {
 		t.Fatalf("exit status %d; stderr %q", code, a.errOut.String())
 	}
@@ -352,18 +380,13 @@ func TestSSHEndToEnd(t *testing.T) {
 
 // A host key other than the one pinned is refused before logging in.
 func TestSSHHostKeyRefused(t *testing.T) {
-	_, clientKey, _ := ed25519.GenerateKey(rand.Reader)
-	signer, _ := ssh.NewSignerFromKey(clientKey)
+	signer := newSigner(t)
 	srv := newSSHServer(t, signer.PublicKey())
-	_, other, _ := ed25519.GenerateKey(rand.Reader)
-	otherSigner, _ := ssh.NewSignerFromKey(other)
 	host, port, _ := net.SplitHostPort(srv.addr)
 	p, _ := strconv.Atoi(port)
 	start := SSH(SSHOptions{
-		Auth: func(context.Context, string, string, SSHInput) ([]ssh.AuthMethod, error) {
-			return []ssh.AuthMethod{ssh.PublicKeys(signer)}, nil
-		},
-		HostKey: ssh.FixedHostKey(otherSigner.PublicKey()),
+		Auth:    keyAuth(signer),
+		HostKey: ssh.FixedHostKey(newSigner(t).PublicKey()),
 	})
 	input := []byte(fmt.Sprintf(`{"host":%q,"port":%d,"user":"me"}`, host, p))
 	if _, err := start(t.Context(), "alice", "tj", input, 80, 24); err == nil || !strings.Contains(err.Error(), "host key") {
@@ -438,81 +461,47 @@ func TestDrainTakesWhatWaits(t *testing.T) {
 // (one wrong try, then the right one) and a keyboard-interactive code. What
 // is typed is not echoed.
 func TestSSHPrompts(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	log := slog.New(slog.DiscardHandler)
-	_, clientKey, _ := ed25519.GenerateKey(rand.Reader)
-	clientSigner, err := ssh.NewSignerFromKey(clientKey)
-	if err != nil {
-		t.Fatal(err)
-	}
+	ctx := t.Context()
+	clientSigner := newSigner(t)
 	srv := newSSHServer(t, clientSigner.PublicKey())
 	host, port, _ := net.SplitHostPort(srv.addr)
-	_, hubKey, _ := ed25519.GenerateKey(rand.Reader)
-	hs := httptest.NewServer(nil)
-	t.Cleanup(hs.Close)
-	h := hub.New(hub.Options{Key: hubKey, Origin: hs.URL, Store: hub.NewFileStore(filepath.Join(t.TempDir(), "hub.json")), Log: log})
-	hs.Config.Handler = h
-	go h.Start(ctx)
-	tok, err := h.NewToken(ctx, "tj", 1, time.Hour, "test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, sensorKey, _ := ed25519.GenerateKey(rand.Reader)
-	go func() {
-		_ = sensor.Run(ctx, sensor.Options{Hub: hs.URL, HubKeys: []ed25519.PublicKey{hubKey.Public().(ed25519.PublicKey)}, Key: sensorKey,
-			Registry: tool.NewRegistry(), Join: tok.Token, Name: "box", Out: io.Discard, Log: log, Version: "test",
-			Programs: map[string]sensor.Starter{SSHProgram: SSH(SSHOptions{
-				Auth: func(context.Context, string, string, SSHInput) ([]ssh.AuthMethod, error) {
-					return []ssh.AuthMethod{ssh.PublicKeys(clientSigner)}, nil
-				},
-				HostKey: ssh.FixedHostKey(srv.hostKey),
-				Prompt:  true,
-			})}})
-	}()
-	waitFor(t, func() bool {
-		s, ok := h.Sensor(ctx, "tj", "box")
-		return ok && s.Online && len(s.Programs) == 1
-	}, func() string { return "sensor box online with ssh" })
-	cmds := map[string]server.Command{}
-	for _, c := range Commands(Options{Hub: h, Sensor: func(server.Principal) string { return "box" }}) {
-		cmds[c.Name] = c
-	}
+	h := startBox(t, SSHOptions{Auth: keyAuth(clientSigner), HostKey: ssh.FixedHostKey(srv.hostKey), Prompt: true})
+	cmds := commands(h, Options{})
 
 	// The key still logs in first, with no prompt.
 	k := run(ctx, cmds["ssh"], "-p", port, "me@"+host)
 	k.see(t, "welcome")
-	_, _ = io.WriteString(k.stdin, "\r~.")
+	k.send("\r~.")
 	k.exit(t)
 
 	p := run(ctx, cmds["ssh"], "-p", port, "pw@"+host)
 	p.see(t, "pw@"+host+"'s password: ")
-	_, _ = io.WriteString(p.stdin, "wrong\r")
+	p.send("wrong\r")
 	waitFor(t, func() bool { return strings.Count(p.out.String(), "password: ") == 2 }, func() string { return "a second prompt: " + p.out.String() })
-	_, _ = io.WriteString(p.stdin, "s3cret\r")
+	p.send("s3cret\r")
 	p.see(t, "welcome")
 	if strings.Contains(p.out.String(), "s3cret") || strings.Contains(p.out.String(), "wrong") {
 		t.Fatalf("a password was echoed: %q", p.out.String())
 	}
-	_, _ = io.WriteString(p.stdin, "hi\r")
+	p.send("hi\r")
 	p.see(t, "you said hi")
-	_, _ = io.WriteString(p.stdin, "\r~.")
+	p.send("\r~.")
 	p.exit(t)
 
 	q := run(ctx, cmds["ssh"], "-p", port, "ki@"+host)
 	q.see(t, "one more step")
 	q.see(t, "Code: ")
-	_, _ = io.WriteString(q.stdin, "42\r")
+	q.send("42\r")
 	q.see(t, "welcome")
-	_, _ = io.WriteString(q.stdin, "\r~.")
+	q.send("\r~.")
 	q.exit(t)
 
 	// Answers pasted at once are each used: the wrong one, then the right.
 	paste := run(ctx, cmds["ssh"], "-p", port, "pw@"+host)
 	paste.see(t, "password: ")
-	_, _ = io.WriteString(paste.stdin, "wrong\rs3cret\r")
+	paste.send("wrong\rs3cret\r")
 	paste.see(t, "welcome")
-	_, _ = io.WriteString(paste.stdin, "\r~.")
+	paste.send("\r~.")
 	paste.exit(t)
 
 	// A UTF-8 password whose bytes come in two writes.
@@ -522,13 +511,13 @@ func TestSSHPrompts(t *testing.T) {
 	_, _ = u.stdin.Write(pass[:2]) // "p" and half of "ä"
 	_, _ = u.stdin.Write(pass[2:])
 	u.see(t, "welcome")
-	_, _ = io.WriteString(u.stdin, "\r~.")
+	u.send("\r~.")
 	u.exit(t)
 
 	// ^C at a prompt ends the session with a message.
 	c := run(ctx, cmds["ssh"], "-p", port, "pw@"+host)
 	c.see(t, "password: ")
-	_, _ = io.WriteString(c.stdin, "\x03")
+	c.send("\x03")
 	if code := c.exit(t); code == 0 {
 		t.Fatalf("aborted login exited 0: %q", c.out.String())
 	}
@@ -536,11 +525,8 @@ func TestSSHPrompts(t *testing.T) {
 
 // A prompt nobody answers ends at LoginTimeout.
 func TestSSHPromptTimesOut(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	_, clientKey, _ := ed25519.GenerateKey(rand.Reader)
-	clientSigner, _ := ssh.NewSignerFromKey(clientKey)
-	srv := newSSHServer(t, clientSigner.PublicKey())
+	ctx := t.Context()
+	srv := newSSHServer(t, newSigner(t).PublicKey())
 	host, port, _ := net.SplitHostPort(srv.addr)
 	start := SSH(SSHOptions{
 		Auth:         func(context.Context, string, string, SSHInput) ([]ssh.AuthMethod, error) { return nil, nil },
@@ -567,46 +553,21 @@ func TestSSHPromptTimesOut(t *testing.T) {
 // two people behind one address see and attach only their own, and access
 // taken away by Allow takes the sessions too.
 func TestSessionsAreThePersons(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	log := slog.New(slog.DiscardHandler)
-	_, clientKey, _ := ed25519.GenerateKey(rand.Reader)
-	clientSigner, _ := ssh.NewSignerFromKey(clientKey)
+	ctx := t.Context()
+	clientSigner := newSigner(t)
 	srv := newSSHServer(t, clientSigner.PublicKey())
 	host, port, _ := net.SplitHostPort(srv.addr)
-	_, hubKey, _ := ed25519.GenerateKey(rand.Reader)
-	hs := httptest.NewServer(nil)
-	t.Cleanup(hs.Close)
-	h := hub.New(hub.Options{Key: hubKey, Origin: hs.URL, Store: hub.NewFileStore(filepath.Join(t.TempDir(), "hub.json")), Log: log})
-	hs.Config.Handler = h
-	go h.Start(ctx)
-	tok, _ := h.NewToken(ctx, "tj", 1, time.Hour, "test")
-	_, sensorKey, _ := ed25519.GenerateKey(rand.Reader)
-	go func() {
-		_ = sensor.Run(ctx, sensor.Options{Hub: hs.URL, HubKeys: []ed25519.PublicKey{hubKey.Public().(ed25519.PublicKey)}, Key: sensorKey,
-			Registry: tool.NewRegistry(), Join: tok.Token, Name: "box", Out: io.Discard, Log: log, Version: "test",
-			Programs: map[string]sensor.Starter{SSHProgram: SSH(SSHOptions{
-				Auth: func(context.Context, string, string, SSHInput) ([]ssh.AuthMethod, error) {
-					return []ssh.AuthMethod{ssh.PublicKeys(clientSigner)}, nil
-				},
-				HostKey: ssh.FixedHostKey(srv.hostKey),
-			})}})
-	}()
-	waitFor(t, func() bool { s, ok := h.Sensor(ctx, "tj", "box"); return ok && s.Online && len(s.Programs) == 1 },
-		func() string { return "sensor box online with ssh" })
+	h := startBox(t, SSHOptions{Auth: keyAuth(clientSigner), HostKey: ssh.FixedHostKey(srv.hostKey)})
 
 	var revoked sync.Map
-	cmds := map[string]server.Command{}
-	for _, c := range Commands(Options{Hub: h, Sensor: func(server.Principal) string { return "box" },
+	cmds := commands(h, Options{
 		Owner: func(p server.Principal) string { return p.Attrs["sub"] },
 		Allow: func(_ context.Context, p server.Principal, _, _ string, _ json.RawMessage) error {
 			if _, gone := revoked.Load(p.Attrs["sub"]); gone {
 				return errors.New("no longer an admin")
 			}
 			return nil
-		}}) {
-		cmds[c.Name] = c
-	}
+		}})
 	// Two people, one address.
 	as := func(sub string) server.Principal {
 		return server.Principal{ID: "visitor:192.0.2.7", Attrs: map[string]string{"tenant": "tj", "sub": sub}}
@@ -615,7 +576,7 @@ func TestSessionsAreThePersons(t *testing.T) {
 
 	b := runAs(ctx, cmds["ssh"], bob, 80, 24, "-p", port, "me@"+host)
 	b.see(t, "welcome")
-	_, _ = io.WriteString(b.stdin, "\r~.")
+	b.send("\r~.")
 	b.exit(t)
 
 	if x := runAs(ctx, cmds["sessions"], carol, 80, 24); x.exit(t) != 0 || !strings.Contains(x.out.String(), "no sessions") {

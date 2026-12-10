@@ -135,7 +135,7 @@ func (h *Hub) join(ctx context.Context, fp string, hello link.Hello) (Enrolled, 
 	jctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	if x, err := h.o.Store.SensorByKey(jctx, fp); err == nil {
-		return h.joined(Enrolled{Name: x.Name, Fingerprint: fp, Location: x.Location, Network: x.Network, Tenant: x.Tenant})
+		return h.joined(fp, x)
 	} else if !errors.Is(err, ErrNotFound) {
 		return Enrolled{}, err
 	}
@@ -177,11 +177,13 @@ func (h *Hub) join(ctx context.Context, fp string, hello link.Hello) (Enrolled, 
 		return Enrolled{}, err
 	}
 	h.o.Log.Info("sensor joined", "name", x.Name, "tenant", x.Tenant, "token", id, "fingerprint", fp)
-	return h.joined(Enrolled{Name: x.Name, Fingerprint: fp, Location: x.Location, Network: x.Network, Tenant: x.Tenant})
+	return h.joined(fp, x)
 }
 
-// joined puts e, from the database, in the hub's list.
-func (h *Hub) joined(e Enrolled) (Enrolled, error) {
+// joined puts x, from the database, in the hub's list under key fp.
+func (h *Hub) joined(fp string, x Record) (Enrolled, error) {
+	x.Fingerprint = fp
+	e := x.enrolled()
 	if !h.do(context.Background(), func(st *state) {
 		st.db[e.Fingerprint] = e
 		st.gen++

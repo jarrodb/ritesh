@@ -190,20 +190,8 @@ func (p *Proc) Size() (cols, rows int) {
 }
 
 // Resized returns a channel closed at the client's next resize. Take it,
-// then read Size, then wait on it, so no resize is missed:
-//
-//	for {
-//		next := p.Resized()
-//		cols, rows := p.Size()
-//		// apply cols, rows
-//		select {
-//		case <-next:
-//		case <-ctx.Done():
-//			return
-//		}
-//	}
-//
-// Without a session it is never closed.
+// then read Size, then wait on it, so no resize is missed. Without a session
+// it is never closed.
 func (p *Proc) Resized() <-chan struct{} {
 	if p.sess == nil {
 		return make(chan struct{})

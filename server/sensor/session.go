@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -40,7 +41,6 @@ const (
 	defaultSessionIdle = 24 * time.Hour
 	outputChunk        = 32 << 10
 	inputQueue         = 256
-	maxTermSize        = 1000
 )
 
 // sessions are the sensor's interactive sessions. They belong to the sensor,
@@ -71,10 +71,7 @@ func newSessions(ctx context.Context, o Options) *sessions {
 		// A program still starting sees ctx ended once it has, and is
 		// closed then (open).
 		m.mu.Lock()
-		list := make([]*termSession, 0, len(m.all))
-		for _, s := range m.all {
-			list = append(list, s)
-		}
+		list := slices.Collect(maps.Values(m.all))
 		m.mu.Unlock()
 		for _, s := range list {
 			s.kill()
@@ -84,12 +81,7 @@ func newSessions(ctx context.Context, o Options) *sessions {
 }
 
 func (m *sessions) names() []string {
-	names := make([]string, 0, len(m.programs))
-	for name := range m.programs {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	return names
+	return slices.Sorted(maps.Keys(m.programs))
 }
 
 // connected makes c the connection sessions report to, and tells the hub
@@ -116,10 +108,7 @@ func (m *sessions) disconnected(c *conn) {
 	if m.conn == c {
 		m.conn = nil
 	}
-	list := make([]*termSession, 0, len(m.all))
-	for _, s := range m.all {
-		list = append(list, s)
-	}
+	list := slices.Collect(maps.Values(m.all))
 	m.mu.Unlock()
 	for _, s := range list {
 		s.detachConn(c)
@@ -204,7 +193,7 @@ func (m *sessions) open(ctx context.Context, c *conn, o link.Open) {
 	case o.SID == "" || o.Owner == "" || o.Att == 0:
 		refuse("bad open")
 		return
-	case !validSize(o.Cols, o.Rows):
+	case !link.ValidSize(o.Cols, o.Rows):
 		refuse("bad terminal size")
 		return
 	}
@@ -271,10 +260,6 @@ func (m *sessions) report(st link.State) {
 	if m.conn != nil {
 		_ = m.conn.send(m.ctx, link.TypeState, st)
 	}
-}
-
-func validSize(cols, rows int) bool {
-	return cols > 0 && rows > 0 && cols <= maxTermSize && rows <= maxTermSize
 }
 
 // termSession is one program on one terminal, with an emulator that keeps
@@ -383,7 +368,7 @@ func (s *termSession) attach(ctx context.Context, c *conn, att uint64, cols, row
 			s.detachLocked()
 		}
 		return
-	case !validSize(cols, rows):
+	case !link.ValidSize(cols, rows):
 		refuse("bad terminal size")
 		return
 	}
@@ -466,7 +451,7 @@ func (s *termSession) input(ctx context.Context, c *conn, att uint64, data []byt
 func (s *termSession) resize(att uint64, cols, rows int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.att == att && att != 0 && validSize(cols, rows) {
+	if s.att == att && att != 0 && link.ValidSize(cols, rows) {
 		s.resizeLocked(cols, rows)
 	}
 }
@@ -580,13 +565,7 @@ func (s *termSession) redrawLocked() []byte {
 		}
 		fmt.Fprintf(&b, "\x1b[%d;1H%s\x1b[0m", i+1, line)
 	}
-	for _, seq := range slices.Sorted(func(yield func(string) bool) {
-		for seq := range s.modes {
-			if !yield(seq) {
-				return
-			}
-		}
-	}) {
+	for _, seq := range slices.Sorted(maps.Keys(s.modes)) {
 		if !screenMode(seq) {
 			b.WriteString(seq)
 		}

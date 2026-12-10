@@ -196,10 +196,7 @@ func (h *Hub) Start(ctx context.Context) {
 				if st.gen != gen {
 					return // an approval or removal since: the next read has it
 				}
-				st.db = map[string]Enrolled{}
-				for _, x := range list {
-					st.db[x.Fingerprint] = Enrolled{Name: x.Name, Fingerprint: x.Fingerprint, Location: x.Location, Network: x.Network, Tenant: x.Tenant}
-				}
+				st.setDB(list)
 				h.revoke(st)
 				// A known sensor that connected while the database was out
 				// of reach holds a code: admit it now.
@@ -222,9 +219,7 @@ func (h *Hub) Start(ctx context.Context) {
 		if err != nil {
 			h.o.Log.Error("sensors from the database", "err", err)
 		}
-		for _, x := range list {
-			st.db[x.Fingerprint] = Enrolled{Name: x.Name, Fingerprint: x.Fingerprint, Location: x.Location, Network: x.Network, Tenant: x.Tenant}
-		}
+		st.setDB(list)
 	}
 	every := h.o.Reload
 	if every <= 0 {
@@ -271,10 +266,23 @@ func (h *Hub) do(ctx context.Context, op func(*state)) bool {
 	return true
 }
 
-// enrolled finds a fingerprint's entry; the file wins over the database,
-// and both over an approval since start.
+// setDB replaces the database's entries with list.
+func (st *state) setDB(list []Record) {
+	st.db = make(map[string]Enrolled, len(list))
+	for _, x := range list {
+		st.db[x.Fingerprint] = x.enrolled()
+	}
+}
+
+// lists are the enrolled entries by fingerprint, in the order they win: the
+// file over the database, and both over an approval since start.
+func (st *state) lists() []map[string]Enrolled {
+	return []map[string]Enrolled{st.file, st.db, st.approved}
+}
+
+// enrolled finds a fingerprint's entry.
 func (st *state) enrolled(fp string) (Enrolled, bool) {
-	for _, m := range []map[string]Enrolled{st.file, st.db, st.approved} {
+	for _, m := range st.lists() {
 		if e, ok := m[fp]; ok {
 			return e, true
 		}
@@ -284,7 +292,7 @@ func (st *state) enrolled(fp string) (Enrolled, bool) {
 
 // named finds the entry enrolled under name.
 func (st *state) named(name string) (Enrolled, bool) {
-	for _, m := range []map[string]Enrolled{st.file, st.db, st.approved} {
+	for _, m := range st.lists() {
 		for _, e := range m {
 			if e.Name == name {
 				return e, true
@@ -492,7 +500,7 @@ func (st *state) listing(tenant string) []Sensor {
 			out = append(out, s.listing())
 		}
 	}
-	for _, m := range []map[string]Enrolled{st.file, st.db, st.approved} {
+	for _, m := range st.lists() {
 		for _, e := range m {
 			if !seen[e.Name] {
 				seen[e.Name] = true

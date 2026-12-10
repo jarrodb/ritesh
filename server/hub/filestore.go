@@ -119,10 +119,6 @@ func (f *FileStore) read() (fileData, error) {
 	return f.load()
 }
 
-func (s fileSensor) record() Record {
-	return Record(s)
-}
-
 // Sensors lists every enrolled sensor by name.
 func (f *FileStore) Sensors(context.Context) ([]Record, error) {
 	d, err := f.read()
@@ -131,7 +127,7 @@ func (f *FileStore) Sensors(context.Context) ([]Record, error) {
 	}
 	out := make([]Record, 0, len(d.Sensors))
 	for _, s := range d.Sensors {
-		out = append(out, s.record())
+		out = append(out, Record(s))
 	}
 	slices.SortFunc(out, func(a, b Record) int { return strings.Compare(a.Name, b.Name) })
 	return out, nil
@@ -180,7 +176,7 @@ func (f *FileStore) SensorByKey(_ context.Context, fingerprint string) (Record, 
 	}
 	for _, s := range d.Sensors {
 		if s.Fingerprint == fingerprint {
-			return s.record(), nil
+			return Record(s), nil
 		}
 	}
 	return Record{}, ErrNotFound
@@ -263,7 +259,7 @@ func (f *FileStore) Join(_ context.Context, id string, secretHash []byte, x Reco
 	err := f.change(func(d *fileData) error {
 		for _, s := range d.Sensors {
 			if s.Fingerprint == x.Fingerprint {
-				out = s.record()
+				out = Record(s)
 				return errKnown
 			}
 		}
@@ -290,10 +286,7 @@ func (f *FileStore) Join(_ context.Context, id string, secretHash []byte, x Reco
 		out = x
 		return nil
 	})
-	if errors.Is(err, errKnown) {
-		return out, nil
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, errKnown) {
 		return Record{}, err
 	}
 	return out, nil

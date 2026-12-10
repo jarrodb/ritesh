@@ -43,6 +43,7 @@ export function filterOutput(data: string, policy: OutputPolicy): string {
 
 function filterChunk(data: string, policy: OutputPolicy): { text: string; rest: string } {
   if (policy === "raw") return { text: data, rest: "" }
+  const drawing = policy === "screen" || policy === "terminal"
   let out = ""
   let i = 0
   while (i < data.length) {
@@ -50,20 +51,18 @@ function filterChunk(data: string, policy: OutputPolicy): { text: string; rest: 
     if (c === ESC || c === 0x9b || c === 0x9d || c === 0x90 || (c >= 0x98 && c <= 0x9f)) {
       const end = sequenceEnd(data, i)
       if (end < 0) return { text: out, rest: data.slice(i) }
-      const drawing = policy === "screen" || policy === "terminal"
-      if ((policy === "sgr" || drawing) && isSgr(data, i, end)) out += normalizeSgr(data.slice(i, end))
-      else if (drawing && isScreenSafe(data, i, end)) out += normalizeSgr(data.slice(i, end))
-      else if (policy === "terminal" && isTerminalSafe(data, i, end)) out += normalizeSgr(data.slice(i, end))
+      const keep = (policy !== "plain" && isSgr(data, i, end)) || (drawing && isScreenSafe(data, i, end)) || (policy === "terminal" && isTerminalSafe(data, i, end))
+      if (keep) out += normalizeSgr(data.slice(i, end))
       i = end
       continue
     }
     if (c === 0x0a) {
       out += policy === "terminal" ? "\n" : "\r\n"
-    } else if (policy === "terminal" && c === 0x07) {
+    } else if (policy === "terminal" && c === BEL) {
       out += "\x07"
     } else if (c === 0x09) {
       out += "\t"
-    } else if ((policy === "screen" || policy === "terminal") && (c === 0x0d || c === 0x08)) {
+    } else if (drawing && (c === 0x0d || c === 0x08)) {
       out += data.charAt(i)
     } else if (c >= 0x20 && c !== 0x7f && !(c >= 0x80 && c <= 0x9f)) {
       out += data.charAt(i)

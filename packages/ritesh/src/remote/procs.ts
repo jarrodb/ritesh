@@ -329,12 +329,7 @@ export class RemoteProcs implements CommandSource {
         await this.enterScreen(entry)
       }
     }
-    // A tail that may begin a switch waits for the next chunk.
-    const esc = data.lastIndexOf("\x1b")
-    if (esc >= 0 && switchPrefix(data.slice(esc))) {
-      entry.held = data.slice(esc)
-      data = data.slice(0, esc)
-    }
+    data = this.holdTail(entry, data)
     if (data === "") return
     if (entry.screen) await this.draw(entry, data)
     else await entry.proc.out(data)
@@ -355,12 +350,15 @@ export class RemoteProcs implements CommandSource {
       entry.alt = sw[0].endsWith("h")
       data = data.slice(sw.index + sw[0].length)
     }
+    await this.draw(entry, this.holdTail(entry, data))
+  }
+
+  /** A tail that may begin a switch waits for the next chunk; the rest is returned. */
+  private holdTail(entry: Running, data: string): string {
     const esc = data.lastIndexOf("\x1b")
-    if (esc >= 0 && switchPrefix(data.slice(esc))) {
-      entry.held = data.slice(esc)
-      data = data.slice(0, esc)
-    }
-    await this.draw(entry, data)
+    if (esc < 0 || !switchPrefix(data.slice(esc))) return data
+    entry.held = data.slice(esc)
+    return data.slice(0, esc)
   }
 
   /** A terminal command takes the keys and draws, once, on the buffer it is on. */

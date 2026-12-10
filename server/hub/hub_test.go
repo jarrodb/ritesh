@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -115,7 +116,7 @@ func newWorld(t *testing.T) *world {
 func newWorldWith(t *testing.T, st Store) *world {
 	t.Helper()
 	_, hk, _ := ed25519.GenerateKey(rand.Reader)
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	log := slog.New(slog.DiscardHandler)
 	w := &world{hubKey: hk, list: filepath.Join(t.TempDir(), "sensors.json"), said: make(chan string, 16)}
 	w.hubReg = echoRegistry(t, 0)
 	srv := httptest.NewServer(nil)
@@ -162,6 +163,17 @@ func (w *world) startSensorWith(t *testing.T, key ed25519.PrivateKey, opt func(*
 	}
 	go runSensor(ctx, o)
 	return out
+}
+
+// enroll starts a sensor, built with opt, and approves it as name in tenant.
+func (w *world) enroll(t *testing.T, tenant, name string, opt func(*sensorOptions)) {
+	t.Helper()
+	out := w.startSensorWith(t, nil, opt)
+	code := codeOf(t, out.waitFor(t, "not enrolled yet"))
+	if _, err := w.hub.Approve(t.Context(), tenant, code, name, "", "", "op"); err != nil {
+		t.Fatal(err)
+	}
+	out.waitFor(t, "enrolled as "+name)
 }
 
 func (w *world) wantSaid(t *testing.T, want string) {
@@ -243,7 +255,7 @@ func writeList(t *testing.T, path string, es ...Enrolled) {
 }
 
 // rawSensor speaks the protocol by hand, to send what a real one never would.
-func rawSensor(t *testing.T, w *world, _ ed25519.PrivateKey) (*websocket.Conn, link.Challenge) {
+func rawSensor(t *testing.T, w *world) (*websocket.Conn, link.Challenge) {
 	t.Helper()
 	ws, _, err := websocket.Dial(t.Context(), "ws"+strings.TrimPrefix(w.url, "http")+"/sensor", nil)
 	if err != nil {
@@ -306,7 +318,7 @@ func TestHelloRefused(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ws, ch := rawSensor(t, w, key)
+			ws, ch := rawSensor(t, w)
 			if err := ws.Write(t.Context(), websocket.MessageText, tt.make(ch)); err != nil {
 				t.Fatal(err)
 			}
@@ -324,7 +336,7 @@ func TestHelloRefused(t *testing.T) {
 		}
 	})
 	t.Run("an oversized hello", func(t *testing.T) {
-		ws, _ := rawSensor(t, w, key)
+		ws, _ := rawSensor(t, w)
 		_ = ws.Write(t.Context(), websocket.MessageText, bytes.Repeat([]byte("x"), preAuthBytes+1))
 		closed(t, ws)
 	})
@@ -339,7 +351,7 @@ func TestFramesAfterHello(t *testing.T) {
 
 	admitted := func(t *testing.T) (*websocket.Conn, *link.Session) {
 		t.Helper()
-		ws, ch := rawSensor(t, w, key)
+		ws, ch := rawSensor(t, w)
 		if err := ws.Write(t.Context(), websocket.MessageText, hello(t, key, ch.Conn, ch.Nonce, w.url)); err != nil {
 			t.Fatal(err)
 		}
@@ -476,7 +488,7 @@ func (m *memStore) DeleteJoinToken(_ context.Context, tenant, id string) error {
 	defer m.mu.Unlock()
 	for i, x := range m.tokens {
 		if x.Tenant == tenant && x.ID == id {
-			m.tokens = append(m.tokens[:i], m.tokens[i+1:]...)
+			m.tokens = slices.Delete(m.tokens, i, i+1)
 			return nil
 		}
 	}
@@ -553,7 +565,7 @@ func (m *memStore) DeleteSensor(_ context.Context, tenant, name string) error {
 	defer m.mu.Unlock()
 	for i, o := range m.list {
 		if o.Tenant == tenant && o.Name == name {
-			m.list = append(m.list[:i], m.list[i+1:]...)
+			m.list = slices.Delete(m.list, i, i+1)
 			return nil
 		}
 	}
@@ -676,7 +688,7 @@ func testJoin(t *testing.T, db Store) {
 		t.Fatal("a token past 366 days")
 	}
 	once, err := w.hub.NewToken(t.Context(), "tj", 1, time.Hour, "tim")
-	if err != nil || !strings.HasPrefix(once.Token, DefaultTokenPrefix+""+once.ID+"_") {
+	if err != nil || !strings.HasPrefix(once.Token, DefaultTokenPrefix+once.ID+"_") {
 		t.Fatalf("token: %+v %v", once, err)
 	}
 	if m, ok := db.(*memStore); ok && (bytes.Contains(m.tokens[0].SecretHash, []byte(once.Token)) || len(m.tokens[0].SecretHash) != 32) {
@@ -698,7 +710,7 @@ func testJoin(t *testing.T, db Store) {
 	out2 := joinAs(nil, once.Token, "other")
 	out2.waitFor(t, "refused to let it join. the token is unknown")
 	// A wrong secret, a name taken, and no token at all.
-	joinAs(nil, DefaultTokenPrefix+""+once.ID+"_wrong", "other").waitFor(t, "the token is unknown")
+	joinAs(nil, DefaultTokenPrefix+once.ID+"_wrong", "other").waitFor(t, "the token is unknown")
 	joinAs(nil, "nonsense", "other").waitFor(t, "not a join token")
 	joinAs(nil, once.Token, strings.Repeat("x", 200)).waitFor(t, "want 1 to 32")
 
@@ -708,7 +720,7 @@ func testJoin(t *testing.T, db Store) {
 	}
 	joinAs(nil, many.Token, "tims-box").waitFor(t, "name tims-box is taken")
 	// A wrong token learns nothing of tj's names.
-	joinAs(nil, DefaultTokenPrefix+""+many.ID+"_wrong", "tims-box").waitFor(t, "the token is unknown")
+	joinAs(nil, DefaultTokenPrefix+many.ID+"_wrong", "tims-box").waitFor(t, "the token is unknown")
 	joinAs(nil, many.Token, "edge1").waitFor(t, "name edge1 is taken")
 	joinAs(nil, many.Token, "").waitFor(t, "enrolled as sensor-")
 	joinAs(nil, many.Token, "box-2").waitFor(t, "enrolled as box-2")
@@ -759,7 +771,7 @@ type sensorOptions struct {
 func runSensor(ctx context.Context, o sensorOptions) {
 	_ = sensorpkg.Run(ctx, sensorpkg.Options{Hub: o.Hub, HubKeys: []ed25519.PublicKey{o.HubKey}, Key: o.Key, Registry: o.Registry,
 		Version: "test", Join: o.Join, Name: o.Name, Location: o.Location, Network: o.Network, Out: o.Out, Programs: o.Programs, SessionIdle: o.Idle,
-		Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+		Log: slog.New(slog.DiscardHandler)})
 }
 
 func hashes(r *tool.Registry) map[string]string { return sensorpkg.Hashes(r) }
@@ -784,7 +796,7 @@ func testStores(t *testing.T) []namedStore {
 // A stopped hub answers at once, whatever the caller's context.
 func TestStoppedHub(t *testing.T) {
 	_, hk, _ := ed25519.GenerateKey(rand.Reader)
-	h := New(Options{Key: hk, Origin: "http://hub.test", Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	h := New(Options{Key: hk, Origin: "http://hub.test", Log: slog.New(slog.DiscardHandler)})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { h.Start(ctx); close(done) }()

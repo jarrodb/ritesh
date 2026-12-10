@@ -19,6 +19,8 @@ import (
 	"github.com/jarrodb/ritesh/server/hub"
 )
 
+const sshUsage = "ssh [--via sensor] [-p port] [-l user] [user@]host"
+
 // SSHProgram is the program name ssh opens on a sensor.
 const SSHProgram = "ssh"
 
@@ -84,7 +86,7 @@ func Commands(o Options) []server.Command {
 		{
 			Name:    "ssh",
 			Summary: "open an ssh session through a sensor",
-			Usage:   "ssh [--via sensor] [-p port] [-l user] [user@]host",
+			Usage:   sshUsage,
 			Flags: map[string]server.Flag{
 				"via":   {Long: "via", Type: server.FlagString, Description: "the sensor to connect from"},
 				"port":  {Short: "p", Type: server.FlagNumber, Description: "the port on host"},
@@ -116,7 +118,7 @@ func (o Options) runSSH(ctx context.Context, p *server.Proc) int {
 	port := fs.Int("p", 0, "")
 	login := fs.String("l", "", "")
 	usage := func(msg string) int {
-		_, _ = fmt.Fprintf(p.Stderr, "ssh: %s\nusage: ssh [--via sensor] [-p port] [-l user] [user@]host\n", msg)
+		_, _ = fmt.Fprintf(p.Stderr, "ssh: %s\nusage: "+sshUsage+"\n", msg)
 		return 2
 	}
 	if err := fs.Parse(p.Args[1:]); err != nil {
@@ -145,8 +147,7 @@ func (o Options) runSSH(ctx context.Context, p *server.Proc) int {
 	if sensor == "" {
 		return usage("no default sensor: name one with --via")
 	}
-	if !terminal(p) {
-		_, _ = fmt.Fprintln(p.Stderr, "ssh: needs a terminal that can draw full screen")
+	if !needTerminal(p, "ssh") {
 		return 1
 	}
 	input, err := json.Marshal(in)
@@ -208,8 +209,7 @@ func (o Options) runAttach(ctx context.Context, p *server.Proc) int {
 		_, _ = fmt.Fprintln(p.Stderr, "attach: no such session (see: sessions)")
 		return 1
 	}
-	if !terminal(p) {
-		_, _ = fmt.Fprintln(p.Stderr, "attach: needs a terminal that can draw full screen")
+	if !needTerminal(p, "attach") {
 		return 1
 	}
 	cols, rows := p.Size()
@@ -250,8 +250,14 @@ func (o Options) runSessions(ctx context.Context, p *server.Proc) int {
 // short is enough of a session id to name it to attach.
 func short(id string) string { return id[:min(len(id), 8)] }
 
-func terminal(p *server.Proc) bool {
-	return p.TTY.Screen && p.TTY.Stdin == server.StdioTTY
+// needTerminal says whether p's terminal can draw full screen and send keys,
+// and tells the person when it cannot.
+func needTerminal(p *server.Proc, cmd string) bool {
+	if p.TTY.Screen && p.TTY.Stdin == server.StdioTTY {
+		return true
+	}
+	_, _ = fmt.Fprintf(p.Stderr, "%s: needs a terminal that can draw full screen\n", cmd)
+	return false
 }
 
 // bridge carries a terminal to the attachment and back until it ends: the
@@ -265,7 +271,6 @@ func bridge(ctx context.Context, p *server.Proc, a *hub.Attachment, sensor strin
 	defer cancel()
 	go func() {
 		<-ctx.Done()
-		// Detach only: the session runs on, to attach again.
 		dctx, stop := context.WithTimeout(detachCtx, 10*time.Second)
 		defer stop()
 		a.Detach(dctx)

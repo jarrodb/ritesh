@@ -97,7 +97,7 @@ func (a *Attachment) Write(ctx context.Context, p []byte) error {
 
 // Resize sends the terminal's new size.
 func (a *Attachment) Resize(ctx context.Context, cols, rows int) error {
-	if !validSize(cols, rows) {
+	if !link.ValidSize(cols, rows) {
 		return errBadSize
 	}
 	a.s.mu.Lock()
@@ -127,14 +127,7 @@ func (a *Attachment) Kill(ctx context.Context) error {
 	return a.send(ctx, link.TypeKill, link.Kill{SID: a.ID})
 }
 
-// maxTermSize matches the sensor's bound on a terminal's columns and rows.
-const maxTermSize = 1000
-
 var errBadSize = errors.New("hub: terminal size out of range")
-
-func validSize(cols, rows int) bool {
-	return cols > 0 && rows > 0 && cols <= maxTermSize && rows <= maxTermSize
-}
 
 func (a *Attachment) send(ctx context.Context, typ string, body any) error {
 	a.s.mu.Lock()
@@ -157,7 +150,7 @@ type hubSession struct {
 // and attaches a terminal of cols by rows to it. input is the program's
 // arguments, as JSON. The host has checked owner may.
 func (h *Hub) Open(ctx context.Context, tenant, sensorName, owner, program string, input json.RawMessage, cols, rows int) (*Attachment, error) {
-	if !validSize(cols, rows) {
+	if !link.ValidSize(cols, rows) {
 		return nil, errBadSize
 	}
 	s, err := h.sessionSensor(ctx, tenant, sensorName)
@@ -199,7 +192,7 @@ func (h *Hub) Open(ctx context.Context, tenant, sensorName, owner, program strin
 // named, when owner owns it. A terminal already attached is detached with
 // ErrReplaced.
 func (h *Hub) Attach(ctx context.Context, tenant, sensorName, owner, id string, cols, rows int) (*Attachment, error) {
-	if !validSize(cols, rows) {
+	if !link.ValidSize(cols, rows) {
 		return nil, errBadSize
 	}
 	s, err := h.sessionSensor(ctx, tenant, sensorName)

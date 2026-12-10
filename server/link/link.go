@@ -188,11 +188,19 @@ func Sign(key ed25519.PrivateKey, f Frame) ([]byte, error) {
 	return []byte(s), err
 }
 
-// Verify returns the frame data carries if any of keys signed it.
-func Verify(data []byte, keys []ed25519.PublicKey) (Frame, error) {
+func parse(data []byte) (*jose.JSONWebSignature, error) {
 	jws, err := jose.ParseSignedCompact(string(data), []jose.SignatureAlgorithm{jose.EdDSA})
 	if err != nil {
-		return Frame{}, ErrSignature
+		return nil, ErrSignature
+	}
+	return jws, nil
+}
+
+// Verify returns the frame data carries if any of keys signed it.
+func Verify(data []byte, keys []ed25519.PublicKey) (Frame, error) {
+	jws, err := parse(data)
+	if err != nil {
+		return Frame{}, err
 	}
 	for _, k := range keys {
 		payload, err := jws.Verify(k)
@@ -211,9 +219,9 @@ func Verify(data []byte, keys []ed25519.PublicKey) (Frame, error) {
 // Unverified returns the frame data carries without checking any
 // signature: only to learn which key a hello claims, before Verify.
 func Unverified(data []byte) (Frame, error) {
-	jws, err := jose.ParseSignedCompact(string(data), []jose.SignatureAlgorithm{jose.EdDSA})
+	jws, err := parse(data)
 	if err != nil {
-		return Frame{}, ErrSignature
+		return Frame{}, err
 	}
 	var f Frame
 	if err := json.Unmarshal(jws.UnsafePayloadWithoutVerification(), &f); err != nil {
@@ -236,7 +244,7 @@ func Fingerprint(k ed25519.PublicKey) string {
 	return "SHA256:" + base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
-// EncodeKey and DecodeKey move a public key as base64url.
+// EncodeKey returns a public key as base64url.
 func EncodeKey(k ed25519.PublicKey) string { return base64.RawURLEncoding.EncodeToString(k) }
 
 // DecodeKey parses a base64url raw Ed25519 public key.

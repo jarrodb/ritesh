@@ -162,16 +162,24 @@ func Run(ctx context.Context, o Options) error {
 		if time.Since(start) > backoffCeil {
 			wait = backoffFloor // it had been up a while
 		}
-		t := time.NewTimer(wait/2 + mrand.N(wait)) // #nosec G404 -- jitter
-		select {
-		case <-ctx.Done():
-			t.Stop()
+		if !sleep(ctx, wait) {
 			return nil
-		case <-t.C:
 		}
 		wait = min(wait*2, backoffCeil)
 	}
 	return nil
+}
+
+// sleep waits about d, jittered, and says false when ctx ended first.
+func sleep(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d/2 + mrand.N(d)) // #nosec G404 -- jitter
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
 }
 
 // proved is what the sensor last proved.
@@ -207,12 +215,8 @@ func proveLoop(ctx context.Context, o Options, pr *proved) {
 		var wait time.Duration
 		caps, _ := pr.get()
 		wait, retry = nextProof(every, retry, len(caps) > 0)
-		t := time.NewTimer(wait/2 + mrand.N(wait)) // #nosec G404 -- jitter
-		select {
-		case <-ctx.Done():
-			t.Stop()
+		if !sleep(ctx, wait) {
 			return
-		case <-t.C:
 		}
 		pr.prove(ctx, o)
 	}
