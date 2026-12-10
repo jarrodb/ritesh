@@ -47,7 +47,7 @@ func riteCommand(r *Registry, inf *Info, o RiteOptions) server.Command {
 		Flags:   riteFlags(inf.Flags),
 		Schemas: riteSchemas(inf),
 		Run: func(ctx context.Context, p *server.Proc) int {
-			c := Call{Principal: p.Principal.ID, Adapter: "rite", Tool: name}
+			c := Call{Principal: p.Principal.ID, Caller: p.Principal, Adapter: "rite", Tool: name}
 			io := IO{
 				Stdout: p.Stdout,
 				Stderr: p.Stderr,

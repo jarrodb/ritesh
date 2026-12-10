@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"io"
 	"time"
+
+	"github.com/jarrodb/ritesh/server"
 )
 
 // None is the Event type of a tool that reports no progress.
@@ -67,6 +69,9 @@ type Call struct {
 	// Principal is who asked: rite.1's Authenticate result, or "local" for
 	// the CLI and stdio MCP.
 	Principal string
+	// Caller is the whole principal when the adapter has one: rite.1's, or
+	// MCP's from MCPOptions.Caller. Hooks read a tenant or role from Attrs.
+	Caller server.Principal
 	// Adapter is "cli", "rite", or "mcp".
 	Adapter string
 	Tool    string
