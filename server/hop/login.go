@@ -13,6 +13,10 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
+// maxAnswer bounds one answer, in characters: what is typed past it is
+// dropped.
+const maxAnswer = 1024
+
 // errAborted is a prompt the person ended with ^C or ^D, or let time out.
 var errAborted = errors.New("login aborted")
 
@@ -221,7 +225,7 @@ func (p *loginProgram) readLine(echo bool) (string, error) {
 			}
 			line = line[:0]
 		default:
-			if r >= 0x20 {
+			if r >= 0x20 && len(line) < maxAnswer {
 				line = append(line, r)
 				if echo {
 					p.say(string(r))
