@@ -310,6 +310,8 @@ func TestSessionRefusals(t *testing.T) {
 func TestSessionOlderSensor(t *testing.T) {
 	w := newWorldWith(t, &memStore{})
 	w.enroll(t, "tj", "old", nil)
+	// "enrolled as" is logged before the sensor reconnects on its key.
+	eventually(t, func() bool { s, ok := w.hub.Sensor(t.Context(), "tj", "old"); return ok && s.Online })
 	if _, err := w.hub.Open(t.Context(), "tj", "old", "alice", "echo", nil, 80, 24); !errors.Is(err, ErrNoProgram) {
 		t.Fatalf("open on an older sensor: %v", err)
 	}
