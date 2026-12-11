@@ -592,3 +592,29 @@ func TestAccessTokens(t *testing.T) {
 		})
 	}
 }
+
+func TestScopeAttr(t *testing.T) {
+	ti := newTestIssuer(t)
+	a := newAuth(t, ti, ti.config(nil))
+	tests := []struct {
+		name string
+		over map[string]any
+		want string
+	}{
+		{"scope string", map[string]any{"scope": "openid ssh"}, "openid ssh"},
+		{"scp list, sorted", map[string]any{"scp": []string{"ssh", "mcp", "ssh"}}, "mcp ssh"},
+		{"scp entry with a space dropped", map[string]any{"scp": []string{"ssh", "a b"}}, "ssh"},
+		{"none", nil, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p, err := a.Authenticate(context.Background(), ti.sign("k1", jose.RS256, ti.claims(tt.over)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, ok := p.Attrs[AttrScope]; got != tt.want || ok != (tt.want != "") {
+				t.Errorf("scope attr %q (%v), want %q", got, ok, tt.want)
+			}
+		})
+	}
+}

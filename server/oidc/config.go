@@ -63,6 +63,9 @@ const (
 	AttrIssuer  = "iss"
 	AttrSubject = "sub"
 	AttrTenant  = "tenant"
+	// AttrScope holds the token's scopes, space separated; absent when it
+	// has none.
+	AttrScope = "scope"
 )
 
 // Load reads a Config from a JSON file. Unknown fields are an error, so a
@@ -131,7 +134,7 @@ func (is Issuer) validate() error {
 		switch {
 		case name == "" || path == "":
 			return errors.New("claims has an empty name or path")
-		case name == AttrIssuer || name == AttrSubject || name == AttrTenant:
+		case name == AttrIssuer || name == AttrSubject || name == AttrTenant || name == AttrScope:
 			return fmt.Errorf("claims cannot set the %q attribute", name)
 		}
 	}

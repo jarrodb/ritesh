@@ -13,12 +13,17 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/jarrodb/ritesh/server"
 )
 
 // MCPOptions configure the MCP adapter.
 type MCPOptions struct {
 	// Principal names the caller of a request. Nil: "local", as for stdio.
 	Principal func(req *mcp.CallToolRequest) string
+	// Caller returns the whole principal of a request, read per request, as
+	// signin.Caller does. It takes precedence over Principal.
+	Caller func(req *mcp.CallToolRequest) server.Principal
 	// Log receives internal errors, whose details never reach the client.
 	// Nil: slog.Default().
 	Log *slog.Logger
@@ -76,7 +81,18 @@ func (e *typed[In, Out, Event]) addMCP(s *mcp.Server, r *Registry, o MCPOptions)
 	handle := func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
 		var zero Out
 		c := Call{Principal: "local", Adapter: "mcp", Tool: inf.Name}
-		if o.Principal != nil {
+		switch {
+		case o.Caller != nil:
+			c.Caller = o.Caller(req)
+			c.Principal = c.Caller.ID
+			// A stateful session's handlers do not run on the request's
+			// context, so the token's expiry is applied here.
+			if !c.Caller.Expires.IsZero() {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithDeadline(ctx, c.Caller.Expires)
+				defer cancel()
+			}
+		case o.Principal != nil:
 			c.Principal = o.Principal(req)
 		}
 		start := time.Now()

@@ -28,6 +28,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	gooidc "github.com/coreos/go-oidc/v3/oidc"
 	"github.com/go-jose/go-jose/v4"
@@ -177,7 +178,9 @@ func grantedScopes(claims map[string]any) []string {
 		return strings.Fields(s)
 	}
 	if l, ok := claims["scp"].([]any); ok {
-		return strs(l)
+		// A scope has no spaces (RFC 6749, 3.3); one that does would read
+		// as two once joined into AttrScope.
+		return slices.DeleteFunc(strs(l), func(s string) bool { return s == "" || strings.ContainsFunc(s, unicode.IsSpace) })
 	}
 	return nil
 }
@@ -288,6 +291,11 @@ func (is *issuer) authenticate(ctx context.Context, token string) (server.Princi
 		tenant = t
 	}
 	attrs := map[string]string{AttrIssuer: idt.Issuer, AttrSubject: idt.Subject, AttrTenant: tenant}
+	// Sorted, so a refresh listing the same scopes keeps the same attributes.
+	if s := grantedScopes(claims); len(s) > 0 {
+		slices.Sort(s)
+		attrs[AttrScope] = strings.Join(slices.Compact(s), " ")
+	}
 	for name, path := range is.cfg.Claims {
 		if v, ok := attr(lookup(claims, path)); ok {
 			attrs[name] = v
