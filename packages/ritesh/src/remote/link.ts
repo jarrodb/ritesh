@@ -1,10 +1,9 @@
 // One rite.1 connection at a time: the handshake, request ids, reconnects with
 // backoff, and the idle disconnect. Everything above it (files, processes)
 // sends through request and notify and hears onUp, onDown, and onNotification.
-import type { RiteError, TermSize } from "../contracts.js"
+import type { RemoteAuth, RiteError, TermSize } from "../contracts.js"
 import { backoffDelay, NO_RETRY_CODES } from "./backoff.js"
 import { type Hello, parseHello } from "./parse.js"
-import type { RemoteAuth } from "./options.js"
 import type { HelloParams } from "./protocol.gen.js"
 import {
   canceled, CLIENT_VERSION, type Clock, errorFromResponse, isRecord, messageOf, notConnected,

@@ -101,6 +101,11 @@ func (a *Authenticator) Update(cfg Config) error {
 		c.Audiences = slices.Clone(c.Audiences)
 		c.Algorithms = slices.Clone(c.Algorithms)
 		c.Claims = maps.Clone(c.Claims)
+		if c.Signin != nil {
+			si := *c.Signin
+			si.Scopes = slices.Clone(si.Scopes)
+			c.Signin = &si
+		}
 		is := &issuer{cfg: c, now: a.now}
 		is.client = is.failures.client(a.client)
 		next[c.Issuer] = is
@@ -118,6 +123,31 @@ func (a *Authenticator) Issuers() []string {
 	}
 	slices.Sort(names)
 	return names
+}
+
+// SigninIssuer is an issuer offered for sign-in.
+type SigninIssuer struct {
+	Issuer string
+	Signin
+}
+
+// SigninIssuers returns the issuers offered for sign-in, sorted, with the
+// default scopes filled in. The result is a copy.
+func (a *Authenticator) SigninIssuers() []SigninIssuer {
+	var out []SigninIssuer
+	for _, is := range *a.issuers.Load() {
+		if is.cfg.Signin == nil {
+			continue
+		}
+		s := *is.cfg.Signin
+		s.Scopes = slices.Clone(s.Scopes)
+		if len(s.Scopes) == 0 {
+			s.Scopes = slices.Clone(defaultSigninScopes)
+		}
+		out = append(out, SigninIssuer{Issuer: is.cfg.Issuer, Signin: s})
+	}
+	slices.SortFunc(out, func(a, b SigninIssuer) int { return strings.Compare(a.Issuer, b.Issuer) })
+	return out
 }
 
 // Authenticate verifies token and returns its principal. The principal's ID

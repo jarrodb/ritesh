@@ -36,7 +36,7 @@ The bundle includes xterm.js; the page needs no other script.
 | `commands` | `CommandDef[]` registered in `/bin` (see `commands.md`) |
 | `builtins` | `BuiltinDef[]`: commands that run on the session, like `cd`, so what they set stays (see below) |
 | `eggs` | easter eggs added to the shipped ones; `false` turns all off |
-| `remote` | one rite.1 server, from `riteshjs/remote` |
+| `remote` | one rite.1 server, from `riteshjs/remote`; with `auth` from `riteshjs/signin` |
 | `sudo` | `false` (default), `true`, or `(password) => boolean` |
 | `history` | `"local"` (default, per host and user), `"memory"`, or `false` |
 | `persist` | `{ key, store? }`: keep the user's home across reloads (below) |
@@ -121,6 +121,41 @@ createRite({
 ```
 
 The server is `github.com/jarrodb/ritesh/server`; see `protocol.md`.
+
+## Sign-in
+
+`riteshjs/signin` signs a person in at the identity provider the server trusts, in the browser (OAuth with PKCE, no server callback, no client secret), and gives `remote` tokens that refresh themselves:
+
+```ts
+import { remote } from "riteshjs/remote"
+import { commands, signin } from "riteshjs/signin"
+
+const auth = await signin({ server: "https://hub.example" })
+createRite({
+  element,
+  commands: commands(auth),   // login [organization], logout, whoami
+  remote: remote({ url: "wss://hub.example/rite", at: "/srv", auth }),
+})
+```
+
+`signin` reads the issuers from the server's `/.well-known/rite-signin` and finishes a sign-in the page was sent back from; `auth.error` says why one failed. `storage` picks where the refresh token is kept: `"local"` (default, across tabs and restarts), `"session"` (until the tab closes), or `"memory"` (until reload). How long a sign-in lasts is the provider's refresh token lifetime; turn on refresh token rotation there. Tabs sharing `"local"` storage refresh one at a time.
+
+On the server, give the issuer a `signin` block and serve `signin.Config`:
+
+```json
+{"issuers": [{
+  "issuer": "https://example.us.auth0.com/",
+  "audiences": ["https://hub.example"],
+  "tenant": "org_id",
+  "signin": {"client": "<SPA client id>", "audience": "https://hub.example", "organization": "organization"}
+}]}
+```
+
+```go
+mux.Handle(signin.ConfigPath, signin.Config(authenticator))
+```
+
+`connect-src` must also allow the provider's origin. Design: [docs/specs/2026-12-09-ritesh-signin-design.md](specs/2026-12-09-ritesh-signin-design.md).
 
 ## Content Security Policy
 

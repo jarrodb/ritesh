@@ -13,7 +13,7 @@ try {
   const out = execFileSync("npm", ["pack", "--json", "--pack-destination", work], { cwd: pkgDir, encoding: "utf8" })
   const [{ filename, files }] = JSON.parse(out)
   const paths = new Set(files.map((f) => f.path))
-  for (const want of ["dist/index.js", "dist/index.d.ts", "dist/eggs.js", "dist/remote.js", "dist/games.js", "dist/rite.bundle.min.js", "dist/rite.css", "THIRD_PARTY_NOTICES", "LICENSE", "README.md"]) {
+  for (const want of ["dist/index.js", "dist/index.d.ts", "dist/eggs.js", "dist/remote.js", "dist/games.js", "dist/signin.js", "dist/rite.bundle.min.js", "dist/rite.css", "THIRD_PARTY_NOTICES", "LICENSE", "README.md"]) {
     if (!paths.has(want)) throw new Error(`tarball is missing ${want}`)
   }
   writeFileSync(join(work, "package.json"), JSON.stringify({ name: "consumer", private: true, type: "module" }))

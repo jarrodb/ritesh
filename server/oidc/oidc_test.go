@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -503,6 +504,11 @@ func TestParse(t *testing.T) {
 		{"symmetric", `{"issuers":[{"issuer":"https://a.example.com/","audiences":["x"],"algorithms":["HS256"]}]}`, "HS256"},
 		{"none", `{"issuers":[{"issuer":"https://a.example.com/","audiences":["x"],"algorithms":["none"]}]}`, "none"},
 		{"claim over sub", `{"issuers":[{"issuer":"https://a.example.com/","audiences":["x"],"claims":{"sub":"email"}}]}`, "sub"},
+		{"signin", `{"issuers":[{"issuer":"https://a.example.com/","audiences":["https://api"],"signin":{"client":"spa","audience":"https://api","organization":"organization"}}]}`, ""},
+		{"signin without client", `{"issuers":[{"issuer":"https://a.example.com/","audiences":["https://api"],"signin":{"audience":"https://api"}}]}`, "client is empty"},
+		{"signin client as audience", `{"issuers":[{"issuer":"https://a.example.com/","audiences":["https://api","spa"],"signin":{"client":"spa","audience":"https://api"}}]}`, "client is one of audiences"},
+		{"signin audience not trusted", `{"issuers":[{"issuer":"https://a.example.com/","audiences":["https://api"],"signin":{"client":"spa","audience":"https://other"}}]}`, "audience is not one of audiences"},
+		{"signin without openid", `{"issuers":[{"issuer":"https://a.example.com/","audiences":["https://api"],"signin":{"client":"spa","audience":"https://api","scopes":["offline_access"]}}]}`, "openid"},
 		{"twice", `{"issuers":[{"issuer":"https://a.example.com/","audiences":["x"]},{"issuer":"https://a.example.com/","audiences":["y"]}]}`, "twice"},
 		{"trailing", `{"issuers":[]} {}`, "trailing"},
 		{"stray brace", `{"issuers":[]}}`, "trailing"},
@@ -616,5 +622,28 @@ func TestScopeAttr(t *testing.T) {
 				t.Errorf("scope attr %q (%v), want %q", got, ok, tt.want)
 			}
 		})
+	}
+}
+
+func TestSigninIssuers(t *testing.T) {
+	a, err := New(Config{Issuers: []Issuer{
+		{Issuer: "https://b.example.com/", Audiences: []string{"api"}, Signin: &Signin{Client: "spa", Audience: "api", Scopes: []string{"openid"}, Organization: "organization"}},
+		{Issuer: "https://a.example.com/", Audiences: []string{"api"}, Signin: &Signin{Client: "spa2", Audience: "api"}},
+		{Issuer: "https://c.example.com/", Audiences: []string{"api"}},
+	}}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := a.SigninIssuers()
+	want := []SigninIssuer{
+		{Issuer: "https://a.example.com/", Signin: Signin{Client: "spa2", Audience: "api", Scopes: []string{"openid", "profile", "offline_access"}}},
+		{Issuer: "https://b.example.com/", Signin: Signin{Client: "spa", Audience: "api", Scopes: []string{"openid"}, Organization: "organization"}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v\nwant %+v", got, want)
+	}
+	got[0].Scopes[0] = "changed"
+	if a.SigninIssuers()[0].Scopes[0] != "openid" {
+		t.Error("SigninIssuers returned shared scopes")
 	}
 }

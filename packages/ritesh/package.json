@@ -51,6 +51,10 @@
       "types": "./dist/games.d.ts",
       "default": "./dist/games.js"
     },
+    "./signin": {
+      "types": "./dist/signin.d.ts",
+      "default": "./dist/signin.js"
+    },
     "./jq-worker.js": "./dist/jq-worker.js",
     "./jq.wasm": "./dist/jq.wasm",
     "./rite.css": "./dist/rite.css",
@@ -80,6 +84,7 @@
     "idb-keyval": "6.3.0",
     "ipaddr.js": "2.5.0",
     "jq-wasm": "3.0.0-jq-1.8.2",
+    "oauth4webapi": "3.8.9",
     "publint": "0.3.25",
     "size-limit": "14.3.0",
     "tsdown": "0.23.7",
@@ -100,7 +105,8 @@
         "!dist/net.js",
         "!dist/jq.js",
         "!dist/jq-worker.js",
-        "!dist/games.js"
+        "!dist/games.js",
+        "!dist/signin.js"
       ],
       "limit": "80 kB",
       "gzip": true
@@ -121,6 +127,12 @@
       "name": "games add-on (snake, netris)",
       "path": "dist/games.js",
       "limit": "10 kB",
+      "gzip": true
+    },
+    {
+      "name": "signin add-on (with oauth4webapi)",
+      "path": "dist/signin.js",
+      "limit": "13 kB",
       "gzip": true
     },
     {
