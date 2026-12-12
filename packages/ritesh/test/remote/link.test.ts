@@ -1,10 +1,9 @@
 // The connection: handshake, lazy and eager connect, backoff, close codes,
 // in-flight requests, idle disconnect. Time is the fake clock's.
 import { describe, expect, it } from "vitest"
-import { RiteError } from "../../src/contracts.js"
+import { type RemoteAuth, RiteError } from "../../src/contracts.js"
 import { backoffDelay, BACKOFF_MAX_MS, NO_RETRY_CODES } from "../../src/remote/backoff.js"
 import { HELLO_TIMEOUT_MS, RENEW_RETRY_MS } from "../../src/remote/link.js"
-import type { RemoteAuth } from "../../src/remote/options.js"
 import { accept, connected, failure, helloResult, idOf, methodOf, note, paramsOf, result, rig, settle, world } from "./support.js"
 
 async function errnoOf(promise: Promise<unknown>): Promise<string> {

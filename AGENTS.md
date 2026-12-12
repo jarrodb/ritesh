@@ -18,7 +18,7 @@ flowchart LR
 ```
 
 - `packages/ritesh/src/contracts.ts`: every type that crosses modules. Modules import only it and their own files (see the import table in the design spec). Only `src/term` imports xterm.
-- `packages/ritesh/src/{term,editor,parser,kernel,vfs,commands,eggs,remote,persist}`: one module each. `persist` stores the user's home (IndexedDB via idb-keyval); `rite.ts` wires it to the vfs's `onChange`, `snapshotHome`, and `restoreHome`.
+- `packages/ritesh/src/{term,editor,parser,kernel,vfs,commands,eggs,remote,persist,signin}`: one module each. `signin` is browser sign-in on oauth4webapi, giving `remote` its `auth`. `persist` stores the user's home (IndexedDB via idb-keyval); `rite.ts` wires it to the vfs's `onChange`, `snapshotHome`, and `restoreHome`.
 - `packages/nvim`: `riteshjs-nvim`, Neovim's official wasm build as commands. `assets/` holds the unmodified Neovim files, `worker.js`, and `isolate.js` (COOP/COEP service worker); `scripts/gen.mjs` turns `init.lua` and the vendored dracula.nvim into `src/files.gen.ts`. Lint and tests map `riteshjs` to `packages/ritesh/src`; the build uses the built riteshjs.
 - `protocol/`: the rite.1 schema, conformance traces, and the test world. `npm run sync:protocol` copies the schema to `server/` and generates `src/remote/protocol.gen.ts`.
 - `server/`: Go module `github.com/jarrodb/ritesh/server`.

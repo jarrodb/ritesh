@@ -1,12 +1,5 @@
+import type { RemoteAuth } from "../contracts.js"
 import type { Clock, SocketFactory } from "./wire.js"
-
-/** A source of tokens that refreshes them itself, such as riteshjs/signin. */
-export interface RemoteAuth {
-  /** A current token. */
-  token: () => string | Promise<string>
-  /** Hears each new token, and undefined on sign-out. Returns the unsubscribe. */
-  subscribe: (listener: (state: { token: string, expires: number } | undefined) => void) => () => void
-}
 
 export interface RemoteOptions {
   /** The server's WebSocket URL (wss://...). */
