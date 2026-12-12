@@ -3,6 +3,7 @@ import type { RemoteHandle } from "./contracts.js"
 import { createRemote } from "./remote/client.js"
 import type { RemoteOptions } from "./remote/options.js"
 
+export type { RemoteAuth } from "./contracts.js"
 export type { RemoteOptions } from "./remote/options.js"
 export type { Clock, SocketFactory, SocketLike } from "./remote/wire.js"
 

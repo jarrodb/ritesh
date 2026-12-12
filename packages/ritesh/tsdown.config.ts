@@ -2,12 +2,12 @@ import { defineConfig } from "tsdown"
 import { jqUntrim } from "./scripts/jq-untrim.mjs"
 
 const XTERM = /^@xterm\//
-const BUNDLED = [XTERM, "ipaddr.js"]
-const banner = "/*! ritesh | MIT | Copyright (c) 2026 Jarrod Baumann | bundles xterm.js and ipaddr.js (MIT, see THIRD_PARTY_NOTICES) */"
+const BUNDLED = [XTERM, "ipaddr.js", "oauth4webapi"]
+const banner = "/*! ritesh | MIT | Copyright (c) 2026 Jarrod Baumann | bundles xterm.js, ipaddr.js, and oauth4webapi (MIT, see THIRD_PARTY_NOTICES) */"
 
 export default defineConfig([
   {
-    entry: { index: "src/index.ts", eggs: "src/eggs.ts", remote: "src/remote.ts", net: "src/net.ts", jq: "src/jq.ts", games: "src/games.ts" },
+    entry: { index: "src/index.ts", eggs: "src/eggs.ts", remote: "src/remote.ts", net: "src/net.ts", jq: "src/jq.ts", games: "src/games.ts", signin: "src/signin.ts" },
     format: "esm",
     platform: "browser",
     target: "es2023",

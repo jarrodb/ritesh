@@ -47,7 +47,26 @@ type Issuer struct {
 	// API, never a client: an ID token's audience is its client, and it
 	// would pass as an access token.
 	UntypedAccessTokens bool `json:"untyped_access_tokens,omitempty"`
+	// Signin offers the issuer for sign-in in the browser (riteshjs/signin).
+	// Nil: its tokens are trusted, and no sign-in is offered.
+	Signin *Signin `json:"signin,omitempty"`
 }
+
+// Signin is how a browser signs in at an issuer: a public client with PKCE.
+type Signin struct {
+	// Client is the public client's ID. It must not be one of Audiences.
+	Client string `json:"client"`
+	// Audience is the API the browser asks a token for. It must be one of
+	// Audiences.
+	Audience string `json:"audience"`
+	// Scopes asked for. Empty: openid, profile, and offline_access.
+	Scopes []string `json:"scopes,omitempty"`
+	// Organization names the authorization parameter that picks an
+	// organization, such as Auth0's "organization". Empty: none is offered.
+	Organization string `json:"organization,omitempty"`
+}
+
+var defaultSigninScopes = []string{"openid", "profile", "offline_access"}
 
 var defaultAlgorithms = []string{"RS256", "ES256"}
 
@@ -128,6 +147,18 @@ func (is Issuer) validate() error {
 	for _, a := range is.Algorithms {
 		if !asymmetric[a] {
 			return fmt.Errorf("algorithm %q is not an accepted asymmetric algorithm", a)
+		}
+	}
+	if s := is.Signin; s != nil {
+		switch {
+		case s.Client == "":
+			return errors.New("signin: client is empty")
+		case slices.Contains(is.Audiences, s.Client):
+			return errors.New("signin: client is one of audiences, so its ID tokens would pass as access tokens")
+		case !slices.Contains(is.Audiences, s.Audience):
+			return errors.New("signin: audience is not one of audiences")
+		case len(s.Scopes) > 0 && !slices.Contains(s.Scopes, "openid"):
+			return errors.New("signin: scopes must include openid")
 		}
 	}
 	for name, path := range is.Claims {

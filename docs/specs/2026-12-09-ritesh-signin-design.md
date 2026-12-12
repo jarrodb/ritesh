@@ -77,7 +77,7 @@ Built on the MCP Go SDK's `auth` package, which `server/tool` already depends on
 
 ### 3. Browser sign-in: `riteshjs/signin`
 
-**Configuration.** `server/oidc.Issuer` gains `Client` (the public browser client id), `Audience` (the one the browser requests), `Scopes`, and `Organization` (the parameter name, `organization` for Auth0). `server/signin` serves `GET /.well-known/rite-signin` with those fields for issuers that have a `Client`, from a snapshot of the current configuration, with CORS for the server's allowed origins. An issuer with no `Client` is trusted for tokens but not offered for sign-in.
+**Configuration.** `server/oidc.Issuer` gains a `signin` block: `client` (the public browser client id, never one of `audiences`), `audience` (the one the browser requests, one of `audiences`), `scopes` (default `openid profile offline_access`), and `organization` (the parameter name, `organization` for Auth0). `server/signin.Config` serves `GET /.well-known/rite-signin` with those fields for issuers that have the block, read from the current configuration on each request, readable from any origin. An issuer without it is trusted for tokens but not offered for sign-in.
 
 **Flow**, built on `oauth4webapi`:
 
@@ -93,7 +93,7 @@ const auth = await signin({ server: "https://hub.example" })
 remote({ at: "/hub", url: "wss://hub.example/rite", auth })
 ```
 
-**Commands**, optional, from `riteshjs/signin/commands`: `login [organization]`, `logout`, `whoami`.
+**Commands**, optional, `commands(auth)` from `riteshjs/signin`: `login [organization]`, `logout`, `whoami`.
 
 **Claims.** `server/oidc.Issuer.Claims` maps claims to attributes, as now. The docs carry the Auth0 setup: an API (the audience, RFC 9068 tokens), a single page application with refresh token rotation and reuse detection, organizations (`org_id` as tenant), a post-login Action adding roles under a namespaced claim, and agent clients.
 
@@ -109,7 +109,7 @@ remote({ at: "/hub", url: "wss://hub.example/rite", auth })
 
 1. Token lifecycle: access-token checks in `server/oidc`, `Principal.Expires`, 4002, `rite.auth`, the revocation hook, riteshjs `remote` `auth`; schema, conformance traces, tests for expiry, a changed role, a different subject, and an unavailable provider.
 2. MCP: `server/signin.MCP` on the SDK's bearer middleware, `Authorize`, the principal per request in `Admit`, session binding, expiry on streams, protected resource metadata.
-3. Browser sign-in: `riteshjs/signin` entry and size budget, `/.well-known/rite-signin`, the commands; e2e against a test provider in Go, including a wrong state, a wrong issuer, a replayed code, and a refused refresh.
+3. Browser sign-in: `riteshjs/signin` entry and size budget, `/.well-known/rite-signin`, the commands; tests against a test provider, including a wrong state, a wrong issuer, a replayed code, and a refused refresh.
 4. Docs: Auth0 setup, a generic provider, and moving an app from its own sign-in.
 
 ## Decisions
@@ -125,3 +125,7 @@ Refresh tokens for long sign-ins, or configurable.
 - Sign-in in the browser with PKCE over a server callback: it works for a static site and needs no client secret.
 - A changed role reconnects (4002) over updating a live connection: commands are listed at hello, and a reconnect lists them again with no new protocol.
 - The server serves the sign-in configuration over the app passing it to `signin`: a client follows the server's issuers as they change.
+- The sign-in configuration is readable from any origin, not only the server's allowed origins: it holds public client ids only.
+- The browser sends both `resource` (RFC 8707) and `audience`: Auth0 reads `audience`, and providers ignore parameters they do not know.
+- Tabs sharing `"local"` storage refresh under a Web Lock and reread the stored refresh token first: with rotation, two tabs spending the same refresh token would trip reuse detection and sign the person out.
+- The test provider for `riteshjs/signin` runs in the vitest suite, over an injected `fetch`, not as a Go server: the browser job has no Go, and `oauth4webapi` does the protocol either way.
