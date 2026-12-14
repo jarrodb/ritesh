@@ -80,6 +80,10 @@ os.Exit(tool.CLI(ctx, reg, os.Args[1:], tool.IO{Stdout: os.Stdout, Stderr: os.St
 
 A client that wants the schemas passes `toolSchemas: true` to `remote()`.
 
+### Sign-in
+
+People sign in at the operator's OIDC provider from the browser (`riteshjs/signin`), agents get tokens for MCP from the same provider, and `server/oidc` checks both; `server/signin` serves the sign-in config and puts MCP behind bearer tokens. ritesh keeps no users or sessions. Setup, with an OpenTofu example for Auth0: [docs/signin.md](docs/signin.md).
+
 ### Sensors
 
 Run those commands on other machines. A sensor connects out to a hub (no inbound port), proves who it is with its Ed25519 key, and runs what the hub asks; every frame is signed both ways and bound to its connection, so the transport can delay or drop frames but not forge, replay, or reorder them. `server/link` is the wire, `server/hub` enrolls sensors (a code an operator approves, or a tenant's join token), lists them per tenant, and carries runs to them, and `server/sensor` is the sensor's side. Storage is a `hub.Store`: `hub.NewFileStore` keeps it in a file, or bring your own database. Design: [docs/specs/2026-12-06-ritesh-sensors-design.md](docs/specs/2026-12-06-ritesh-sensors-design.md).

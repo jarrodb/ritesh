@@ -129,3 +129,4 @@ Refresh tokens for long sign-ins, or configurable.
 - The browser sends both `resource` (RFC 8707) and `audience`: Auth0 reads `audience`, and providers ignore parameters they do not know.
 - Tabs sharing `"local"` storage refresh under a Web Lock and reread the stored refresh token first: with rotation, two tabs spending the same refresh token would trip reuse detection and sign the person out.
 - The test provider for `riteshjs/signin` runs in the vitest suite, over an injected `fetch`, not as a Go server: the browser job has no Go, and `oauth4webapi` does the protocol either way.
+- The Auth0 setup ships as an OpenTofu file that prints the server's oidc config, over console steps: it is applied the same way each time, and `tofu validate` checks it against the provider's schema.
