@@ -155,7 +155,7 @@ On the server, give the issuer a `signin` block and serve `signin.Config`:
 mux.Handle(signin.ConfigPath, signin.Config(authenticator))
 ```
 
-`connect-src` must also allow the provider's origin. Design: [docs/specs/2026-12-09-ritesh-signin-design.md](specs/2026-12-09-ritesh-signin-design.md).
+`connect-src` must also allow the provider's origin. Provider setup, MCP, and moving an app onto it: [signin.md](signin.md).
 
 ## Content Security Policy
 
