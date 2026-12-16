@@ -183,8 +183,15 @@ func (s *Sender) SendFor(ctx context.Context, typ string, body any) error {
 }
 
 // SendWait queues a bulk frame, waiting while another bulk frame is queued
-// or being written, until ctx ends or the Sender stops.
+// or being written, until ctx ends or the Sender stops. Once queued, the
+// frame goes, whatever ctx does.
 func (s *Sender) SendWait(ctx context.Context, typ string, body any) error {
+	return s.sendBulk(ctx, nil, typ, body)
+}
+
+// sendBulk queues a bulk frame, waiting for its turn until ctx ends; keep,
+// when set, also drops the frame unsent if it ends while queued.
+func (s *Sender) sendBulk(ctx, keep context.Context, typ string, body any) error {
 	b, err := json.Marshal(body)
 	if err != nil {
 		return err
@@ -213,7 +220,7 @@ func (s *Sender) SendWait(ctx context.Context, typ string, body any) error {
 		return err
 	}
 	select {
-	case s.queue <- outbound{typ: typ, body: b, bulk: true, ctx: ctx}:
+	case s.queue <- outbound{typ: typ, body: b, bulk: true, ctx: keep}:
 		return nil
 	case <-s.done:
 		return ErrClosed
@@ -221,6 +228,13 @@ func (s *Sender) SendWait(ctx context.Context, typ string, body any) error {
 		s.bulk <- struct{}{}
 		return ctx.Err()
 	}
+}
+
+// SendWaitFor is SendWait for a frame that matters only while ctx lasts,
+// such as a terminal's output for one attachment: if ctx ends while the
+// frame is queued, the writer drops it unsealed and frees its slot.
+func (s *Sender) SendWaitFor(ctx context.Context, typ string, body any) error {
+	return s.sendBulk(ctx, ctx, typ, body)
 }
 
 // SendWaitWritten is SendWait that returns once the frame is written, or
@@ -269,6 +283,9 @@ func (s *Sender) SendWaitWritten(ctx context.Context, typ string, body any) erro
 		default:
 			return ErrClosed
 		}
+	case <-ctx.Done():
+		// Left for the writer, which drops it unsent and frees its slot.
+		return ctx.Err()
 	}
 }
 

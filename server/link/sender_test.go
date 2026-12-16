@@ -445,7 +445,7 @@ func TestStaleBulkFrameIsSkipped(t *testing.T) {
 	}
 	<-started
 	att, cancel := context.WithCancel(t.Context())
-	if err := s.SendWait(att, "stale", struct{}{}); err != nil {
+	if err := s.SendWaitFor(att, "stale", struct{}{}); err != nil {
 		t.Fatal(err)
 	}
 	cancel() // the attachment ends while its chunk waits in the queue
@@ -459,5 +459,37 @@ func TestStaleBulkFrameIsSkipped(t *testing.T) {
 	defer mu.Unlock()
 	if strings.Join(types, ",") != "first,next" {
 		t.Fatalf("written: %v", types)
+	}
+}
+
+// A frame SendWait queued goes even if its caller cancels afterwards: input
+// the hub accepted is not lost.
+func TestQueuedSendWaitSurvivesCancel(t *testing.T) {
+	var n atomic.Int32
+	started, hold := make(chan struct{}, 1), make(chan struct{})
+	s := NewSender(t.Context(), NewSession("c", testKey(t), nil, 0), func(context.Context, []byte) error {
+		if n.Add(1) == 1 {
+			started <- struct{}{}
+			<-hold
+		}
+		return nil
+	}, SenderOptions{})
+	if err := s.Send("first", struct{}{}); err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	ctx, cancel := context.WithCancel(t.Context())
+	if err := s.SendWait(ctx, "input", struct{}{}); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	close(hold)
+	bctx, done := context.WithTimeout(t.Context(), 10*time.Second)
+	defer done()
+	if err := s.SendSync(bctx, "barrier", struct{}{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := n.Load(); got != 3 {
+		t.Fatalf("%d frames written, want 3: queued input was dropped", got)
 	}
 }

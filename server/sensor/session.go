@@ -536,14 +536,7 @@ func (s *termSession) attach(ctx context.Context, c *conn, att uint64, cols, row
 		defer close(drawn)
 		for len(redraw) > 0 {
 			n := min(len(redraw), outputChunk)
-			send := c.tx.SendWait
-			if n == len(redraw) {
-				// The last chunk is written before drawn closes: a session
-				// ending now cancels its attachment, which would drop a
-				// chunk still queued.
-				send = c.tx.SendWaitWritten
-			}
-			if send(actx, link.TypeOutput, link.Output{SID: s.sid, Att: att, Data: redraw[:n]}) != nil {
+			if c.tx.SendWaitFor(actx, link.TypeOutput, link.Output{SID: s.sid, Att: att, Data: redraw[:n]}) != nil {
 				return
 			}
 			redraw = redraw[n:]
@@ -611,6 +604,10 @@ func (s *termSession) finish() {
 		s.idle.Stop()
 		s.idle = nil
 	}
+	// Ending is not detaching: the attachment's queued output and redraw
+	// still go, ahead of the end in the link's one queue, so its context is
+	// left to end with the connection rather than cancelled here.
+	s.attCtx, s.attCancel = nil, nil
 	s.setAtt(0, nil)
 	_ = s.vt.Close()
 	s.exit = true
@@ -674,7 +671,7 @@ func (s *termSession) readOutput() {
 					case <-actx.Done():
 					}
 				}
-				_ = c.sendWait(actx, link.TypeOutput, link.Output{SID: s.sid, Att: att, Data: data})
+				_ = c.tx.SendWaitFor(actx, link.TypeOutput, link.Output{SID: s.sid, Att: att, Data: data})
 			}
 		}
 		if err != nil {
