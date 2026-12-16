@@ -514,12 +514,16 @@ func (s *termSession) attach(ctx context.Context, c *conn, att uint64, cols, row
 	s.resize0(cols, rows)
 	_ = c.send(link.TypeState, link.State{SID: s.sid, Att: att, State: link.StateAttached})
 	// In chunks, as live output goes: a large screen in one frame would
-	// pass the link's frame limit. Queued here, before this session's
-	// output goes after: its sender asks the owner what to send.
+	// pass the link's frame limit. Each chunk waits for room, as output
+	// does, so a large redraw on a slow uplink slows down instead of
+	// filling the link's queue; this session's live output waits on this
+	// owner, so it still goes after.
 	redraw := s.redraw()
 	for len(redraw) > 0 {
 		n := min(len(redraw), outputChunk)
-		_ = c.send(link.TypeOutput, link.Output{SID: s.sid, Att: att, Data: redraw[:n]})
+		if c.sendWait(ctx, link.TypeOutput, link.Output{SID: s.sid, Att: att, Data: redraw[:n]}) != nil {
+			return
+		}
 		redraw = redraw[n:]
 	}
 }

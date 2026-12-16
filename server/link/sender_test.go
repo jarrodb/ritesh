@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -324,4 +325,44 @@ func testKey(t *testing.T) ed25519.PrivateKey {
 		t.Fatal(err)
 	}
 	return k
+}
+
+// A SendWait cancelled while it waits for its turn sends nothing, even when
+// the turn and the cancel arrive together.
+func TestCancelledSendWaitSendsNothing(t *testing.T) {
+	for range 500 {
+		var wrote atomic.Int32
+		started, hold := make(chan struct{}, 1), make(chan struct{})
+		s := NewSender(t.Context(), NewSession("c", testKey(t), nil, 0), func(context.Context, []byte) error {
+			if wrote.Add(1) == 1 {
+				started <- struct{}{}
+				<-hold
+			}
+			return nil
+		}, SenderOptions{})
+		if err := s.SendWait(t.Context(), "output", struct{}{}); err != nil {
+			t.Fatal(err)
+		}
+		<-started // the first bulk frame is being written and holds the turn
+		ctx, cancel := context.WithCancel(t.Context())
+		got := make(chan error, 1)
+		go func() { got <- s.SendWait(ctx, "output", struct{}{}) }()
+		cancel()
+		close(hold) // the turn comes back as the cancel lands
+		err := <-got
+		// A marker written after it: a cancelled frame, had it been queued,
+		// would be written before the marker.
+		if serr := s.SendSync(t.Context(), "ready", struct{}{}); serr != nil {
+			t.Fatal(serr)
+		}
+		want := int32(2) // the first frame and the marker
+		if err == nil {
+			want = 3 // it was queued before the cancel, fairly: written too
+		}
+		if n := wrote.Load(); n != want {
+			t.Fatalf("SendWait returned %v but %d frames were written, want %d", err, n, want)
+		}
+		s.Close()
+		<-s.Done()
+	}
 }

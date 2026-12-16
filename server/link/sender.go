@@ -163,6 +163,9 @@ func (s *Sender) SendWait(ctx context.Context, typ string, body any) error {
 	if s.stopped() {
 		return ErrClosed
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	select {
 	case <-s.bulk:
 	case <-s.done:
@@ -172,6 +175,11 @@ func (s *Sender) SendWait(ctx context.Context, typ string, body any) error {
 	}
 	if s.stopped() {
 		return ErrClosed
+	}
+	// Cancelled while waiting for the token: give it back, send nothing.
+	if err := ctx.Err(); err != nil {
+		s.bulk <- struct{}{}
+		return err
 	}
 	select {
 	case s.queue <- outbound{typ: typ, body: b, bulk: true}:
