@@ -513,10 +513,10 @@ func (c *conn) start(ctx context.Context, r link.Run) {
 				res = link.Result{ID: r.ID, Status: string(tool.StatusInternal)}
 			}
 		}
-		// Done for the limit before the result goes: the hub may send the
-		// next run as soon as it has it.
-		c.post(func() { delete(c.runs, r.ID) })
+		// The run counts against the limit until its result is queued: the
+		// hub cannot have it, and send the next, before that.
 		_ = c.sendWait(ctx, link.TypeResult, res)
+		c.post(func() { delete(c.runs, r.ID) })
 	}()
 }
 

@@ -163,7 +163,9 @@ func (s *sensor) startTx() {
 		return s.ws.Write(ctx, websocket.MessageText, b)
 	}
 	s.tx = link.NewSender(s.wctx, s.sess, write, link.SenderOptions{OnFail: func(err error) {
-		s.h.o.Log.Info("sensor link failed", "name", s.name, "err", err)
+		// Only the error: the writer can fail during the handshake, while the
+		// owner still sets who this is.
+		s.h.o.Log.Info("sensor link failed", "err", err)
 		s.close("write failed")
 	}})
 }
@@ -361,7 +363,9 @@ func (h *Hub) goLive(ctx context.Context, s *sensor, e Enrolled) bool {
 	if s.sessionsOn {
 		ready.Features = []string{link.FeatureSession}
 	}
-	if err := s.tx.Send(link.TypeReady, ready); err != nil {
+	// Written before the sensor replaces a live one: a ready that never
+	// reached it must not take its older connection offline.
+	if err := s.tx.SendSync(ctx, link.TypeReady, ready); err != nil {
 		return false
 	}
 	s.publish()

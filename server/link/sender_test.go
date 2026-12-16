@@ -285,3 +285,43 @@ func TestSenderSendDoesNotWaitOnAWrite(t *testing.T) {
 		t.Fatal("Send waited on a write")
 	}
 }
+
+// After the writer stops, SendWait and SendSync refuse, every time.
+func TestStoppedSenderRefuses(t *testing.T) {
+	for range 200 {
+		s := NewSender(t.Context(), NewSession("c", testKey(t), nil, 0), func(context.Context, []byte) error { return nil }, SenderOptions{})
+		s.Close()
+		<-s.Done()
+		if err := s.SendWait(t.Context(), "event", struct{}{}); !errors.Is(err, ErrClosed) {
+			t.Fatalf("SendWait after stop: %v", err)
+		}
+		if err := s.SendSync(t.Context(), "ready", struct{}{}); !errors.Is(err, ErrClosed) {
+			t.Fatalf("SendSync after stop: %v", err)
+		}
+	}
+}
+
+// SendSync returns once the frame is written, with the write's error.
+func TestSendSyncWaitsForTheWrite(t *testing.T) {
+	boom := errors.New("boom")
+	written := make(chan struct{})
+	s := NewSender(t.Context(), NewSession("c", testKey(t), nil, 0), func(context.Context, []byte) error { close(written); return boom }, SenderOptions{})
+	err := s.SendSync(t.Context(), "ready", struct{}{})
+	select {
+	case <-written:
+	default:
+		t.Fatal("SendSync returned before the write")
+	}
+	if !errors.Is(err, boom) {
+		t.Fatalf("SendSync: %v, want the write's error", err)
+	}
+}
+
+func testKey(t *testing.T) ed25519.PrivateKey {
+	t.Helper()
+	_, k, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
+}

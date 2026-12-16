@@ -43,6 +43,7 @@ type outbound struct {
 	typ  string
 	body json.RawMessage
 	bulk bool
+	sent chan error // SendSync's: the write's outcome
 }
 
 // SenderOptions tune a Sender; the zero value is fine.
@@ -94,6 +95,9 @@ func (s *Sender) run(ctx context.Context) {
 				wctx, cancel := context.WithTimeout(ctx, s.timeout)
 				err = s.write(wctx, b)
 				cancel()
+			}
+			if o.sent != nil {
+				o.sent <- err
 			}
 			if err != nil {
 				failed = err
@@ -154,12 +158,20 @@ func (s *Sender) SendWait(ctx context.Context, typ string, body any) error {
 	if err != nil {
 		return err
 	}
+	// A stopped writer is checked first each time: select picks among ready
+	// cases at random, and after a stop the token and the queue can both be.
+	if s.stopped() {
+		return ErrClosed
+	}
 	select {
 	case <-s.bulk:
 	case <-s.done:
 		return ErrClosed
 	case <-ctx.Done():
 		return ctx.Err()
+	}
+	if s.stopped() {
+		return ErrClosed
 	}
 	select {
 	case s.queue <- outbound{typ: typ, body: b, bulk: true}:
@@ -169,5 +181,47 @@ func (s *Sender) SendWait(ctx context.Context, typ string, body any) error {
 	case <-ctx.Done():
 		s.bulk <- struct{}{}
 		return ctx.Err()
+	}
+}
+
+// SendSync queues a frame and waits until it is written: for a frame whose
+// delivery decides what happens next.
+func (s *Sender) SendSync(ctx context.Context, typ string, body any) error {
+	b, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	if s.stopped() {
+		return ErrClosed
+	}
+	sent := make(chan error, 1)
+	select {
+	case s.queue <- outbound{typ: typ, body: b, sent: sent}:
+	case <-s.done:
+		return ErrClosed
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case err := <-sent:
+		return err
+	case <-s.done:
+		select {
+		case err := <-sent:
+			return err
+		default:
+			return ErrClosed
+		}
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *Sender) stopped() bool {
+	select {
+	case <-s.done:
+		return true
+	default:
+		return false
 	}
 }
