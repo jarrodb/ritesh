@@ -128,7 +128,9 @@ var (
 )
 
 // Session is one side of one connection: it signs what it sends and checks
-// what it receives. Not safe for concurrent Seal or Open.
+// what it receives. Seal and Open touch separate halves, so one goroutine may
+// Seal while another Opens (a Sender seals; the connection's owner opens);
+// two goroutines must not Seal, or Open, at once.
 type Session struct {
 	conn string
 	key  ed25519.PrivateKey
@@ -149,8 +151,13 @@ func (s *Session) Seal(typ string, body any) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	return s.sealRaw(typ, b)
+}
+
+// sealRaw signs the next frame around a body already encoded.
+func (s *Session) sealRaw(typ string, body json.RawMessage) ([]byte, error) {
 	s.out++
-	return Sign(s.key, Frame{Conn: s.conn, Seq: s.out, Type: typ, Body: b})
+	return Sign(s.key, Frame{Conn: s.conn, Seq: s.out, Type: typ, Body: body})
 }
 
 // Open checks the next frame: a peer's signature, this connection, the next

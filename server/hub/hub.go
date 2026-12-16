@@ -18,6 +18,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/jarrodb/ritesh/server/link"
 )
 
 // Bounds on what a sensor may cost the hub.
@@ -106,6 +108,12 @@ type Hub struct {
 	ops     chan func(*state)
 	stopped chan struct{} // closed when Start returns
 	now     func() time.Time
+	// nonce makes connection ids, challenges, and session ids: n random
+	// bytes, base64url. Tests replace it to record byte-exact frames.
+	nonce func(n int) string
+	// beforeWrite, when set, runs in the link's writer before each frame is
+	// written. Tests use it to hold a write.
+	beforeWrite func(ctx context.Context, frame []byte)
 }
 
 // state is owned by Start's goroutine.
@@ -134,7 +142,7 @@ func New(o Options) *Hub {
 	if o.Log == nil {
 		o.Log = slog.Default()
 	}
-	return &Hub{o: o, ops: make(chan func(*state)), stopped: make(chan struct{}), now: time.Now}
+	return &Hub{o: o, ops: make(chan func(*state)), stopped: make(chan struct{}), now: time.Now, nonce: link.Nonce}
 }
 
 // Start owns the hub's state until ctx ends.

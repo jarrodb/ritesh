@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/jarrodb/ritesh/server/link"
@@ -74,9 +75,9 @@ type Attachment struct {
 	out chan []byte
 	// ready gets the sensor's answer to the attach: nil or why it refused.
 	ready chan error
-	// Set under s.mu.
+	// ended is the owner's; err is set before out is closed.
 	ended bool
-	err   error
+	err   atomic.Pointer[error]
 }
 
 // Output carries the terminal's bytes, the first a redraw of the screen. It
@@ -85,14 +86,32 @@ func (a *Attachment) Output() <-chan []byte { return a.out }
 
 // Err says why the attachment ended, once Output is closed.
 func (a *Attachment) Err() error {
-	a.s.mu.Lock()
-	defer a.s.mu.Unlock()
-	return a.err
+	if e := a.err.Load(); e != nil {
+		return *e
+	}
+	return nil
 }
 
-// Write sends bytes typed into the terminal.
+// Write sends bytes typed into the terminal. It waits for room in the
+// link's queue rather than failing the link, so a long paste slows down
+// instead of dropping the sensor; the wait is outside the owner, and the
+// sensor drops input for an attachment that has since ended.
 func (a *Attachment) Write(ctx context.Context, p []byte) error {
-	return a.send(ctx, link.TypeInput, link.Input{SID: a.ID, Att: a.att, Data: p})
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	var err error
+	if !a.s.do(func() {
+		if a.ended {
+			err = a.Err()
+		}
+	}) {
+		return a.gone()
+	}
+	if err != nil {
+		return err
+	}
+	return a.s.tx.SendWait(ctx, link.TypeInput, link.Input{SID: a.ID, Att: a.att, Data: p})
 }
 
 // Resize sends the terminal's new size.
@@ -100,26 +119,35 @@ func (a *Attachment) Resize(ctx context.Context, cols, rows int) error {
 	if !link.ValidSize(cols, rows) {
 		return errBadSize
 	}
-	a.s.mu.Lock()
-	defer a.s.mu.Unlock()
-	if a.ended {
-		return a.err
-	}
-	if err := a.s.sendLocked(ctx, link.TypeResize, link.Resize{SID: a.ID, Att: a.att, Cols: cols, Rows: rows}); err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if rec, ok := a.s.terms[a.ID]; ok {
-		rec.info.Cols, rec.info.Rows = cols, rows
+	var err error
+	if !a.s.do(func() {
+		if a.ended {
+			err = a.Err()
+			return
+		}
+		if err = a.s.tx.Send(link.TypeResize, link.Resize{SID: a.ID, Att: a.att, Cols: cols, Rows: rows}); err != nil {
+			return
+		}
+		if rec, ok := a.s.terms[a.ID]; ok {
+			rec.info.Cols, rec.info.Rows = cols, rows
+		}
+	}) {
+		return a.gone()
 	}
-	return nil
+	return err
 }
 
 // Detach detaches the terminal; the session runs on.
-func (a *Attachment) Detach(ctx context.Context) {
-	_ = a.send(ctx, link.TypeDetach, link.Detach{SID: a.ID, Att: a.att})
-	a.s.mu.Lock()
-	defer a.s.mu.Unlock()
-	a.s.endAttachLocked(a, ErrDetached)
+func (a *Attachment) Detach(context.Context) {
+	a.s.do(func() {
+		if !a.ended {
+			_ = a.s.tx.Send(link.TypeDetach, link.Detach{SID: a.ID, Att: a.att})
+		}
+		a.s.endAttach(a, ErrDetached)
+	})
 }
 
 // Kill ends the session, while the attachment lasts.
@@ -129,13 +157,30 @@ func (a *Attachment) Kill(ctx context.Context) error {
 
 var errBadSize = errors.New("hub: terminal size out of range")
 
+// send queues a frame for the sensor, while the attachment lasts.
 func (a *Attachment) send(ctx context.Context, typ string, body any) error {
-	a.s.mu.Lock()
-	defer a.s.mu.Unlock()
-	if a.ended {
-		return a.err
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	return a.s.sendLocked(ctx, typ, body)
+	var err error
+	if !a.s.do(func() {
+		if a.ended {
+			err = a.Err()
+			return
+		}
+		err = a.s.tx.Send(typ, body)
+	}) {
+		return a.gone()
+	}
+	return err
+}
+
+// gone is the error of an attachment whose link ended.
+func (a *Attachment) gone() error {
+	if err := a.Err(); err != nil {
+		return err
+	}
+	return ErrSensorGone
 }
 
 // hubSession is what the hub knows of a session on a live sensor.
@@ -160,29 +205,32 @@ func (h *Hub) Open(ctx context.Context, tenant, sensorName, owner, program strin
 	if !slices.Contains(s.programs, program) {
 		return nil, fmt.Errorf("%s: %s: %w", sensorName, program, ErrNoProgram)
 	}
-	sid := link.Nonce(16)
-	s.mu.Lock()
-	a := s.newAttachLocked(sid)
-	s.terms[sid] = &hubSession{opening: true, att: a,
-		info: link.SessionInfo{SID: sid, Program: program, Owner: owner, Tenant: tenant, Started: h.now().Unix(), Cols: cols, Rows: rows}}
-	err = s.sendLocked(ctx, link.TypeOpen, link.Open{SID: sid, Att: a.att, Program: program, Input: input, Owner: owner, Tenant: tenant,
-		Cols: cols, Rows: rows, Expires: h.now().Add(runExpiry).Unix()})
-	s.mu.Unlock()
-	if err != nil {
+	sid := h.nonce(16)
+	var a *Attachment
+	var sendErr error
+	if !s.do(func() {
+		a = s.newAttach(sid)
+		s.terms[sid] = &hubSession{opening: true, att: a,
+			info: link.SessionInfo{SID: sid, Program: program, Owner: owner, Tenant: tenant, Started: h.now().Unix(), Cols: cols, Rows: rows}}
+		sendErr = s.tx.Send(link.TypeOpen, link.Open{SID: sid, Att: a.att, Program: program, Input: input, Owner: owner, Tenant: tenant,
+			Cols: cols, Rows: rows, Expires: h.now().Add(runExpiry).Unix()})
+	}) {
+		return nil, fmt.Errorf("%s: %w", sensorName, ErrSensorGone)
+	}
+	if sendErr != nil {
 		s.dropSession(sid)
 		return nil, fmt.Errorf("%s: %w", sensorName, ErrSensorGone)
 	}
 	if err := s.waitAttached(ctx, a); err != nil {
-		s.mu.Lock()
-		rec, ok := s.terms[sid]
-		opening := ok && rec.opening
-		if opening {
-			// The sensor may start it yet, and nobody has its id: it ends.
-			// One that opened in the meantime is listed, to attach to.
-			_ = s.sendLocked(context.Background(), link.TypeKill, link.Kill{SID: sid})
-			delete(s.terms, sid)
-		}
-		s.mu.Unlock()
+		s.do(func() {
+			rec, ok := s.terms[sid]
+			if ok && rec.opening {
+				// The sensor may start it yet, and nobody has its id: it ends.
+				// One that opened in the meantime is listed, to attach to.
+				_ = s.tx.Send(link.TypeKill, link.Kill{SID: sid})
+				delete(s.terms, sid)
+			}
+		})
 		return nil, err
 	}
 	return a, nil
@@ -199,26 +247,30 @@ func (h *Hub) Attach(ctx context.Context, tenant, sensorName, owner, id string, 
 	if err != nil {
 		return nil, err
 	}
-	s.mu.Lock()
-	rec, ok := s.terms[id]
-	if !ok || rec.opening || rec.info.Owner != owner || rec.info.Tenant != tenant {
-		s.mu.Unlock()
-		return nil, ErrNoSession
-	}
-	if rec.att != nil {
-		s.endAttachLocked(rec.att, ErrReplaced)
-	}
-	a := s.newAttachLocked(id)
-	rec.att = a
-	err = s.sendLocked(ctx, link.TypeAttach, link.Attach{SID: id, Att: a.att, Owner: owner, Tenant: tenant, Cols: cols, Rows: rows})
-	if err != nil {
-		s.endAttachLocked(a, ErrSensorGone)
-	} else {
+	var a *Attachment
+	var err2 error
+	if !s.do(func() {
+		rec, ok := s.terms[id]
+		if !ok || rec.opening || rec.info.Owner != owner || rec.info.Tenant != tenant {
+			err2 = ErrNoSession
+			return
+		}
+		if rec.att != nil {
+			s.endAttach(rec.att, ErrReplaced)
+		}
+		a = s.newAttach(id)
+		rec.att = a
+		if err := s.tx.Send(link.TypeAttach, link.Attach{SID: id, Att: a.att, Owner: owner, Tenant: tenant, Cols: cols, Rows: rows}); err != nil {
+			s.endAttach(a, ErrSensorGone)
+			err2 = fmt.Errorf("%s: %w", sensorName, ErrSensorGone)
+			return
+		}
 		rec.info.Cols, rec.info.Rows = cols, rows
-	}
-	s.mu.Unlock()
-	if err != nil {
+	}) {
 		return nil, fmt.Errorf("%s: %w", sensorName, ErrSensorGone)
+	}
+	if err2 != nil {
+		return nil, err2
 	}
 	if err := s.waitAttached(ctx, a); err != nil {
 		return nil, err
@@ -238,19 +290,19 @@ func (h *Hub) Sessions(ctx context.Context, tenant, owner string) []Session {
 	})
 	var out []Session
 	for _, s := range live {
-		s.mu.Lock()
-		for _, rec := range s.terms {
-			if rec.opening || rec.info.Owner != owner || rec.info.Tenant != tenant {
-				continue
+		s.do(func() {
+			for _, rec := range s.terms {
+				if rec.opening || rec.info.Owner != owner || rec.info.Tenant != tenant {
+					continue
+				}
+				x := Session{ID: rec.info.SID, Sensor: s.name, Program: rec.info.Program, Owner: owner,
+					Started: time.Unix(rec.info.Started, 0), Cols: rec.info.Cols, Rows: rec.info.Rows, Attached: rec.att != nil}
+				if rec.att == nil && rec.info.Detached != 0 {
+					x.Detached = time.Unix(rec.info.Detached, 0)
+				}
+				out = append(out, x)
 			}
-			x := Session{ID: rec.info.SID, Sensor: s.name, Program: rec.info.Program, Owner: owner,
-				Started: time.Unix(rec.info.Started, 0), Cols: rec.info.Cols, Rows: rec.info.Rows, Attached: rec.att != nil}
-			if rec.att == nil && rec.info.Detached != 0 {
-				x.Detached = time.Unix(rec.info.Detached, 0)
-			}
-			out = append(out, x)
-		}
-		s.mu.Unlock()
+		})
 	}
 	slices.SortFunc(out, func(a, b Session) int {
 		if c := a.Started.Compare(b.Started); c != 0 {
@@ -272,7 +324,8 @@ func (h *Hub) sessionSensor(ctx context.Context, tenant, name string) (*sensor, 
 	return s, nil
 }
 
-func (s *sensor) newAttachLocked(sid string) *Attachment {
+// newAttach makes the next attachment, on the owner.
+func (s *sensor) newAttach(sid string) *Attachment {
 	s.nextAtt++
 	return &Attachment{ID: sid, s: s, att: s.nextAtt, out: make(chan []byte, attachQueue), ready: make(chan error, 1)}
 }
@@ -291,22 +344,23 @@ func (s *sensor) waitAttached(ctx context.Context, a *Attachment) error {
 }
 
 func (s *sensor) dropSession(sid string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if rec, ok := s.terms[sid]; ok {
-		if rec.att != nil {
-			s.endAttachLocked(rec.att, ErrDetached)
+	s.do(func() {
+		if rec, ok := s.terms[sid]; ok {
+			if rec.att != nil {
+				s.endAttach(rec.att, ErrDetached)
+			}
+			delete(s.terms, sid)
 		}
-		delete(s.terms, sid)
-	}
+	})
 }
 
-// endAttachLocked ends a with err, once.
-func (s *sensor) endAttachLocked(a *Attachment, err error) {
+// endAttach ends a with err, once, on the owner.
+func (s *sensor) endAttach(a *Attachment, err error) {
 	if a.ended {
 		return
 	}
-	a.ended, a.err = true, err
+	a.ended = true
+	a.err.Store(&err)
 	close(a.out)
 	select {
 	case a.ready <- err:
@@ -318,7 +372,7 @@ func (s *sensor) endAttachLocked(a *Attachment, err error) {
 	}
 }
 
-// sessionFrame takes a session frame from the sensor; s.mu is held.
+// sessionFrame takes a session frame from the sensor, on the owner.
 func (s *sensor) sessionFrame(f link.Frame) error {
 	switch f.Type {
 	case link.TypeOutput:
@@ -335,8 +389,8 @@ func (s *sensor) sessionFrame(f link.Frame) error {
 		default:
 			// The reader is behind: detach it rather than hold up the sensor.
 			a := rec.att
-			s.endAttachLocked(a, fmt.Errorf("%w: the terminal fell behind", ErrDetached))
-			_ = s.sendLocked(context.Background(), link.TypeDetach, link.Detach{SID: o.SID, Att: a.att})
+			s.endAttach(a, fmt.Errorf("%w: the terminal fell behind", ErrDetached))
+			_ = s.tx.Send(link.TypeDetach, link.Detach{SID: o.SID, Att: a.att})
 		}
 	case link.TypeState:
 		st, err := link.Decode[link.State](f)
@@ -359,18 +413,18 @@ func (s *sensor) sessionFrame(f link.Frame) error {
 			}
 		case link.StateRefused:
 			if current {
-				s.endAttachLocked(rec.att, fmt.Errorf("%s: %s", s.name, st.Message))
+				s.endAttach(rec.att, fmt.Errorf("%s: %s", s.name, st.Message))
 			}
 			if rec.opening {
 				delete(s.terms, st.SID)
 			}
 		case link.StateDetached:
 			if current {
-				s.endAttachLocked(rec.att, fmt.Errorf("%w: %s", ErrDetached, st.Message))
+				s.endAttach(rec.att, fmt.Errorf("%w: %s", ErrDetached, st.Message))
 			}
 		case link.StateEnded:
 			if rec.att != nil {
-				s.endAttachLocked(rec.att, &SessionEnded{Exit: st.Exit, Message: st.Message})
+				s.endAttach(rec.att, &SessionEnded{Exit: st.Exit, Message: st.Message})
 			}
 			delete(s.terms, st.SID)
 		}
@@ -389,7 +443,7 @@ func (s *sensor) sessionFrame(f link.Frame) error {
 			// A session of a tenant the sensor no longer serves (moved to
 			// another tenant since) is ended, not listed.
 			if s.tenant != Public && info.Tenant != s.tenant {
-				_ = s.sendLocked(context.Background(), link.TypeKill, link.Kill{SID: info.SID})
+				_ = s.tx.Send(link.TypeKill, link.Kill{SID: info.SID})
 				continue
 			}
 			s.terms[info.SID] = &hubSession{info: info}
@@ -400,11 +454,11 @@ func (s *sensor) sessionFrame(f link.Frame) error {
 	return nil
 }
 
-// endSessionsLocked ends every attachment when the sensor goes away.
-func (s *sensor) endSessionsLocked() {
+// endSessions ends every attachment when the sensor goes away.
+func (s *sensor) endSessions() {
 	for sid, rec := range s.terms {
 		if rec.att != nil {
-			s.endAttachLocked(rec.att, ErrSensorGone)
+			s.endAttach(rec.att, ErrSensorGone)
 		}
 		delete(s.terms, sid)
 	}
