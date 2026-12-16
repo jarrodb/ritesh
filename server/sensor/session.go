@@ -536,7 +536,14 @@ func (s *termSession) attach(ctx context.Context, c *conn, att uint64, cols, row
 		defer close(drawn)
 		for len(redraw) > 0 {
 			n := min(len(redraw), outputChunk)
-			if c.sendWait(actx, link.TypeOutput, link.Output{SID: s.sid, Att: att, Data: redraw[:n]}) != nil {
+			send := c.tx.SendWait
+			if n == len(redraw) {
+				// The last chunk is written before drawn closes: a session
+				// ending now cancels its attachment, which would drop a
+				// chunk still queued.
+				send = c.tx.SendWaitWritten
+			}
+			if send(actx, link.TypeOutput, link.Output{SID: s.sid, Att: att, Data: redraw[:n]}) != nil {
 				return
 			}
 			redraw = redraw[n:]

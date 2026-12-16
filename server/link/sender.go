@@ -92,7 +92,15 @@ func (s *Sender) run(ctx context.Context) {
 			}
 		case o := <-s.queue:
 			if o.ctx != nil && o.ctx.Err() != nil {
-				continue // its caller gave up before it went: never sealed
+				// Its caller gave up before it went: never sealed, and its
+				// slot is free for the next.
+				if o.bulk {
+					s.bulk <- struct{}{}
+				}
+				if o.sent != nil {
+					o.sent <- o.ctx.Err()
+				}
+				continue
 			}
 			b, err := s.sess.sealRaw(o.typ, o.body)
 			if err == nil {
@@ -205,13 +213,62 @@ func (s *Sender) SendWait(ctx context.Context, typ string, body any) error {
 		return err
 	}
 	select {
-	case s.queue <- outbound{typ: typ, body: b, bulk: true}:
+	case s.queue <- outbound{typ: typ, body: b, bulk: true, ctx: ctx}:
 		return nil
 	case <-s.done:
 		return ErrClosed
 	case <-ctx.Done():
 		s.bulk <- struct{}{}
 		return ctx.Err()
+	}
+}
+
+// SendWaitWritten is SendWait that returns once the frame is written, or
+// skipped because ctx ended first.
+func (s *Sender) SendWaitWritten(ctx context.Context, typ string, body any) error {
+	b, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	if s.stopped() {
+		return ErrClosed
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case <-s.bulk:
+	case <-s.done:
+		return ErrClosed
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if s.stopped() {
+		return ErrClosed
+	}
+	if err := ctx.Err(); err != nil {
+		s.bulk <- struct{}{}
+		return err
+	}
+	sent := make(chan error, 1)
+	select {
+	case s.queue <- outbound{typ: typ, body: b, bulk: true, ctx: ctx, sent: sent}:
+	case <-s.done:
+		return ErrClosed
+	case <-ctx.Done():
+		s.bulk <- struct{}{}
+		return ctx.Err()
+	}
+	select {
+	case err := <-sent:
+		return err
+	case <-s.done:
+		select {
+		case err := <-sent:
+			return err
+		default:
+			return ErrClosed
+		}
 	}
 }
 
