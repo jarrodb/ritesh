@@ -1,5 +1,11 @@
 # riteshjs
 
+## 0.7.17
+
+### Patch Changes
+
+- 9e47b27: Server: a terminal's redraw and live output stop when its attachment is replaced or detached, and a session's last redraw goes before its end, so a program that exits right after an attach still shows its final screen.
+
 ## 0.7.16
 
 ### Patch Changes
