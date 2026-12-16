@@ -72,13 +72,15 @@ func TestSenderSealsInWriteOrder(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	deadline := time.After(10 * time.Second)
-	for len(w.all()) < senders*each {
-		select {
-		case <-deadline:
-			t.Fatalf("wrote %d of %d", len(w.all()), senders*each)
-		case <-time.After(time.Millisecond):
-		}
+	// A barrier written after every frame queued so far; bounded, so a
+	// stranded writer fails the test promptly.
+	bctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if err := s.SendSync(bctx, "barrier", struct{}{}); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(w.all()); n != senders*each+1 {
+		t.Fatalf("wrote %d of %d", n, senders*each+1)
 	}
 	// Each sender's own frames are in the order it sent them, and the
 	// receiver's Open checks every sequence number.
@@ -87,6 +89,9 @@ func TestSenderSealsInWriteOrder(t *testing.T) {
 		f, err := recv.Open(b)
 		if err != nil {
 			t.Fatalf("frame %d: %v", i, err)
+		}
+		if f.Type == "barrier" {
+			continue // opened, so its sequence number is checked too
 		}
 		var att uint64
 		var n byte
@@ -409,5 +414,82 @@ func TestSendForDropsAFrameNobodyWants(t *testing.T) {
 	// Sequence numbers stay whole: the receiver opened every frame in order.
 	if strings.Join(types, ",") != "first,last" {
 		t.Fatalf("written: %v", types)
+	}
+}
+
+// A bulk frame queued for an attachment that ended before it went is
+// skipped, unsealed, and its slot goes to the next one.
+func TestStaleBulkFrameIsSkipped(t *testing.T) {
+	var types []string
+	var mu sync.Mutex
+	started, hold := make(chan struct{}, 1), make(chan struct{})
+	key := testKey(t)
+	rx := NewSession("c", nil, []ed25519.PublicKey{key.Public().(ed25519.PublicKey)}, 0)
+	s := NewSender(t.Context(), NewSession("c", key, nil, 0), func(_ context.Context, b []byte) error {
+		f, err := rx.Open(b)
+		if err != nil {
+			return err
+		}
+		mu.Lock()
+		types = append(types, f.Type)
+		n := len(types)
+		mu.Unlock()
+		if n == 1 {
+			started <- struct{}{}
+			<-hold
+		}
+		return nil
+	}, SenderOptions{})
+	if err := s.Send("first", struct{}{}); err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	att, cancel := context.WithCancel(t.Context())
+	if err := s.SendWaitFor(att, "stale", struct{}{}); err != nil {
+		t.Fatal(err)
+	}
+	cancel() // the attachment ends while its chunk waits in the queue
+	close(hold)
+	ctx, done := context.WithTimeout(t.Context(), 10*time.Second)
+	defer done()
+	if err := s.SendWaitWritten(ctx, "next", struct{}{}); err != nil {
+		t.Fatalf("the next bulk frame: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if strings.Join(types, ",") != "first,next" {
+		t.Fatalf("written: %v", types)
+	}
+}
+
+// A frame SendWait queued goes even if its caller cancels afterwards: input
+// the hub accepted is not lost.
+func TestQueuedSendWaitSurvivesCancel(t *testing.T) {
+	var n atomic.Int32
+	started, hold := make(chan struct{}, 1), make(chan struct{})
+	s := NewSender(t.Context(), NewSession("c", testKey(t), nil, 0), func(context.Context, []byte) error {
+		if n.Add(1) == 1 {
+			started <- struct{}{}
+			<-hold
+		}
+		return nil
+	}, SenderOptions{})
+	if err := s.Send("first", struct{}{}); err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	ctx, cancel := context.WithCancel(t.Context())
+	if err := s.SendWait(ctx, "input", struct{}{}); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	close(hold)
+	bctx, done := context.WithTimeout(t.Context(), 10*time.Second)
+	defer done()
+	if err := s.SendSync(bctx, "barrier", struct{}{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := n.Load(); got != 3 {
+		t.Fatalf("%d frames written, want 3: queued input was dropped", got)
 	}
 }
