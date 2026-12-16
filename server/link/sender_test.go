@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -364,5 +365,49 @@ func TestCancelledSendWaitSendsNothing(t *testing.T) {
 		}
 		s.Close()
 		<-s.Done()
+	}
+}
+
+// A SendFor frame whose context ends while it waits behind a stuck write is
+// dropped unsealed: only the frames still wanted are written.
+func TestSendForDropsAFrameNobodyWants(t *testing.T) {
+	var types []string
+	var mu sync.Mutex
+	started, hold := make(chan struct{}, 1), make(chan struct{})
+	key := testKey(t)
+	rx := NewSession("c", nil, []ed25519.PublicKey{key.Public().(ed25519.PublicKey)}, 0)
+	s := NewSender(t.Context(), NewSession("c", key, nil, 0), func(_ context.Context, b []byte) error {
+		f, err := rx.Open(b)
+		if err != nil {
+			return err
+		}
+		mu.Lock()
+		types = append(types, f.Type)
+		n := len(types)
+		mu.Unlock()
+		if n == 1 {
+			started <- struct{}{}
+			<-hold
+		}
+		return nil
+	}, SenderOptions{})
+	if err := s.Send("first", struct{}{}); err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	ctx, cancel := context.WithCancel(t.Context())
+	if err := s.SendFor(ctx, "run", struct{}{}); err != nil {
+		t.Fatal(err)
+	}
+	cancel() // the caller gives up while the run waits
+	close(hold)
+	if err := s.SendSync(t.Context(), "last", struct{}{}); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	// Sequence numbers stay whole: the receiver opened every frame in order.
+	if strings.Join(types, ",") != "first,last" {
+		t.Fatalf("written: %v", types)
 	}
 }

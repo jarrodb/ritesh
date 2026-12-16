@@ -59,11 +59,12 @@ func TestChurnAttachDetachInputOutput(t *testing.T) {
 		}
 	}()
 
-	// The program prints while the hub churns.
+	// The program prints while the hub churns: bounded, so the frames this
+	// test reads only at the end fit in got and never hold the link back.
 	var wg sync.WaitGroup
 	stopPrint := make(chan struct{})
 	wg.Go(func() {
-		for i := 0; ; i++ {
+		for i := range 1000 {
 			select {
 			case <-stopPrint:
 				return

@@ -350,14 +350,17 @@ type termSession struct {
 	closedProg atomic.Bool
 
 	// Owned by run.
-	prog     Program // set once the program started; nil before
-	vt       *vt.Emulator
-	modes    map[string]bool // DEC modes the program set, as their set sequences
-	title    string
-	cols     int
-	rows     int
-	att      uint64 // 0: detached
-	attConn  *conn
+	prog    Program // set once the program started; nil before
+	vt      *vt.Emulator
+	modes   map[string]bool // DEC modes the program set, as their set sequences
+	title   string
+	cols    int
+	rows    int
+	att     uint64 // 0: detached
+	attConn *conn
+	// drawn is closed once the last attach's redraw is queued: live output
+	// waits on it, so the redraw goes first, and nobody waits in the owner.
+	drawn    chan struct{}
 	detached time.Time
 	idle     *time.Timer // while detached
 	ended    bool        // the program ended or is being closed: no attach
@@ -514,18 +517,21 @@ func (s *termSession) attach(ctx context.Context, c *conn, att uint64, cols, row
 	s.resize0(cols, rows)
 	_ = c.send(link.TypeState, link.State{SID: s.sid, Att: att, State: link.StateAttached})
 	// In chunks, as live output goes: a large screen in one frame would
-	// pass the link's frame limit. Each chunk waits for room, as output
-	// does, so a large redraw on a slow uplink slows down instead of
-	// filling the link's queue; this session's live output waits on this
-	// owner, so it still goes after.
-	redraw := s.redraw()
-	for len(redraw) > 0 {
-		n := min(len(redraw), outputChunk)
-		if c.sendWait(ctx, link.TypeOutput, link.Output{SID: s.sid, Att: att, Data: redraw[:n]}) != nil {
-			return
+	// pass the link's frame limit. Sent from its own goroutine, waiting for
+	// room on the link, so a slow uplink slows the redraw and never the
+	// owner; live output read after this waits for drawn, so it goes after.
+	redraw, drawn := s.redraw(), make(chan struct{})
+	s.drawn = drawn
+	go func() {
+		defer close(drawn)
+		for len(redraw) > 0 {
+			n := min(len(redraw), outputChunk)
+			if c.sendWait(ctx, link.TypeOutput, link.Output{SID: s.sid, Att: att, Data: redraw[:n]}) != nil {
+				return
+			}
+			redraw = redraw[n:]
 		}
-		redraw = redraw[n:]
-	}
+	}()
 }
 
 func (s *termSession) detach(att uint64) {
@@ -638,11 +644,18 @@ func (s *termSession) readOutput() {
 			// output, so it stays in order.
 			var att uint64
 			var c *conn
+			var drawn chan struct{}
 			s.do(func() {
 				_, _ = s.vt.Write(data)
-				att, c = s.att, s.attConn
+				att, c, drawn = s.att, s.attConn, s.drawn
 			})
 			if att != 0 {
+				if drawn != nil {
+					select {
+					case <-drawn:
+					case <-s.m.ctx.Done():
+					}
+				}
 				_ = c.sendWait(s.m.ctx, link.TypeOutput, link.Output{SID: s.sid, Att: att, Data: data})
 			}
 		}

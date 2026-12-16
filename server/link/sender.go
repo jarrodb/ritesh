@@ -43,7 +43,8 @@ type outbound struct {
 	typ  string
 	body json.RawMessage
 	bulk bool
-	sent chan error // SendSync's: the write's outcome
+	sent chan error      // SendSync's: the write's outcome
+	ctx  context.Context // SendFor's: skipped, unsealed, once it ends
 }
 
 // SenderOptions tune a Sender; the zero value is fine.
@@ -90,6 +91,9 @@ func (s *Sender) run(ctx context.Context) {
 				return
 			}
 		case o := <-s.queue:
+			if o.ctx != nil && o.ctx.Err() != nil {
+				continue // its caller gave up before it went: never sealed
+			}
 			b, err := s.sess.sealRaw(o.typ, o.body)
 			if err == nil {
 				wctx, cancel := context.WithTimeout(ctx, s.timeout)
@@ -144,6 +148,25 @@ func (s *Sender) Send(typ string, body any) error {
 	}
 	select {
 	case s.queue <- outbound{typ: typ, body: b}:
+		return nil
+	default:
+		s.cancel(ErrStalled)
+		return ErrStalled
+	}
+}
+
+// SendFor is Send for a frame that matters only while ctx lasts: if ctx
+// ends before the frame is written, it is dropped without being sealed.
+func (s *Sender) SendFor(ctx context.Context, typ string, body any) error {
+	b, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	if s.stopped() {
+		return ErrClosed
+	}
+	select {
+	case s.queue <- outbound{typ: typ, body: b, ctx: ctx}:
 		return nil
 	default:
 		s.cancel(ErrStalled)

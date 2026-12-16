@@ -509,7 +509,9 @@ func (h *Hub) Run(ctx context.Context, tenant, name string, c tool.Call, input j
 		s.nextID++
 		id = s.nextID
 		s.runs[id] = p
-		err = s.tx.Send(link.TypeRun, link.Run{ID: id, Tool: c.Tool, Input: input, Caller: c.Principal,
+		// Dropped unsent if the caller gives up while it waits in the queue:
+		// the sensor never starts a run nobody waits for.
+		err = s.tx.SendFor(ctx, link.TypeRun, link.Run{ID: id, Tool: c.Tool, Input: input, Caller: c.Principal,
 			Expires: h.now().Add(runExpiry).Unix()})
 		if err != nil {
 			delete(s.runs, id)
