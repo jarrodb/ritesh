@@ -360,12 +360,16 @@ type termSession struct {
 	attConn *conn
 	// drawn is closed once the last attach's redraw is queued: live output
 	// waits on it, so the redraw goes first, and nobody waits in the owner.
-	drawn    chan struct{}
-	detached time.Time
-	idle     *time.Timer // while detached
-	ended    bool        // the program ended or is being closed: no attach
-	killed   bool        // killed before its program started
-	exit     bool        // run returns
+	drawn chan struct{}
+	// attCtx lasts as long as the attachment: its redraw and its live
+	// output stop when it is replaced or detached.
+	attCtx    context.Context
+	attCancel context.CancelFunc
+	detached  time.Time
+	idle      *time.Timer // while detached
+	ended     bool        // the program ended or is being closed: no attach
+	killed    bool        // killed before its program started
+	exit      bool        // run returns
 }
 
 func newTermSession(m *sessions, o link.Open) *termSession {
@@ -476,6 +480,10 @@ func (s *termSession) snapshot() (link.SessionInfo, bool) {
 // setAtt makes att, on c, the attachment, and publishes it for the input
 // writer.
 func (s *termSession) setAtt(att uint64, c *conn) {
+	if s.attCancel != nil {
+		s.attCancel()
+		s.attCtx, s.attCancel = nil, nil
+	}
 	s.att, s.attConn = att, c
 	if att == 0 {
 		s.cur.Store(nil)
@@ -520,13 +528,15 @@ func (s *termSession) attach(ctx context.Context, c *conn, att uint64, cols, row
 	// pass the link's frame limit. Sent from its own goroutine, waiting for
 	// room on the link, so a slow uplink slows the redraw and never the
 	// owner; live output read after this waits for drawn, so it goes after.
+	actx, cancel := context.WithCancel(ctx)
+	s.attCtx, s.attCancel = actx, cancel
 	redraw, drawn := s.redraw(), make(chan struct{})
 	s.drawn = drawn
 	go func() {
 		defer close(drawn)
 		for len(redraw) > 0 {
 			n := min(len(redraw), outputChunk)
-			if c.sendWait(ctx, link.TypeOutput, link.Output{SID: s.sid, Att: att, Data: redraw[:n]}) != nil {
+			if c.sendWait(actx, link.TypeOutput, link.Output{SID: s.sid, Att: att, Data: redraw[:n]}) != nil {
 				return
 			}
 			redraw = redraw[n:]
@@ -645,18 +655,19 @@ func (s *termSession) readOutput() {
 			var att uint64
 			var c *conn
 			var drawn chan struct{}
+			var actx context.Context
 			s.do(func() {
 				_, _ = s.vt.Write(data)
-				att, c, drawn = s.att, s.attConn, s.drawn
+				att, c, drawn, actx = s.att, s.attConn, s.drawn, s.attCtx
 			})
-			if att != 0 {
+			if att != 0 && actx != nil {
 				if drawn != nil {
 					select {
 					case <-drawn:
-					case <-s.m.ctx.Done():
+					case <-actx.Done():
 					}
 				}
-				_ = c.sendWait(s.m.ctx, link.TypeOutput, link.Output{SID: s.sid, Att: att, Data: data})
+				_ = c.sendWait(actx, link.TypeOutput, link.Output{SID: s.sid, Att: att, Data: data})
 			}
 		}
 		if err != nil {
@@ -668,6 +679,16 @@ func (s *termSession) readOutput() {
 	close(s.stop)
 	s.do(s.finish)
 	s.m.remove(s)
+	// The last redraw goes before the end: the hub closes the attachment on
+	// it and would drop the rest of the screen.
+	var drawn chan struct{}
+	s.do(func() { drawn = s.drawn })
+	if drawn != nil {
+		select {
+		case <-drawn:
+		case <-s.m.ctx.Done():
+		}
+	}
 	st := link.State{SID: s.sid, State: link.StateEnded, Exit: exit}
 	if err != nil {
 		st.Message = err.Error()

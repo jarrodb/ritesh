@@ -72,13 +72,12 @@ func TestSenderSealsInWriteOrder(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	deadline := time.After(10 * time.Second)
-	for len(w.all()) < senders*each {
-		select {
-		case <-deadline:
-			t.Fatalf("wrote %d of %d", len(w.all()), senders*each)
-		case <-time.After(time.Millisecond):
-		}
+	// A barrier written after every frame queued so far.
+	if err := s.SendSync(t.Context(), "barrier", struct{}{}); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(w.all()); n != senders*each+1 {
+		t.Fatalf("wrote %d of %d", n, senders*each+1)
 	}
 	// Each sender's own frames are in the order it sent them, and the
 	// receiver's Open checks every sequence number.
@@ -87,6 +86,9 @@ func TestSenderSealsInWriteOrder(t *testing.T) {
 		f, err := recv.Open(b)
 		if err != nil {
 			t.Fatalf("frame %d: %v", i, err)
+		}
+		if f.Type == "barrier" {
+			continue // opened, so its sequence number is checked too
 		}
 		var att uint64
 		var n byte
