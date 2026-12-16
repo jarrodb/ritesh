@@ -11,7 +11,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -20,6 +20,14 @@ import (
 )
 
 // sensor is one connection, from its challenge to its close.
+//
+// Three goroutines serve a live link, and none holds a lock. The reader
+// (reader) is the only one to read the WebSocket and hands frames on. The
+// owner, the goroutine in ServeHTTP once the sensor is admitted, owns the
+// link's receiving session, runs, sessions, attachments, and capabilities;
+// everything else reaches them through do. The writer (tx) owns the sending
+// session and the WebSocket's writes, and takes frames from a bounded queue
+// in the order the owner queued them.
 type sensor struct {
 	h    *Hub
 	ws   *websocket.Conn
@@ -41,18 +49,30 @@ type sensor struct {
 	sessionsOn bool
 	programs   []string
 
-	mu     sync.Mutex // guards sess's sending side, caps, why, runs, nextID
-	sess   *link.Session
-	caps   []string
-	why    map[string]string
-	runs   map[uint64]*pending
-	nextID uint64
-	// terms are the sensor's sessions, by id; nextAtt numbers attachments.
-	terms   map[string]*hubSession
+	sess *link.Session // Seal belongs to tx, Open to the owner
+	tx   *link.Sender
+
+	// Owned by the link's owner, from admission on.
+	caps    []string
+	why     map[string]string
+	runs    map[uint64]*pending
+	nextID  uint64
+	terms   map[string]*hubSession // the sensor's sessions, by id
 	nextAtt uint64
 
-	closeOnce sync.Once
-	gone      chan struct{}
+	// info is what the directory lists, published by the owner for the
+	// hub's state goroutine and callers to read.
+	info atomic.Pointer[Sensor]
+	// reqs carries work for the owner; owned is closed when the owner has
+	// ended, so nothing waits on it after.
+	reqs  chan func()
+	owned chan struct{}
+
+	closed atomic.Bool
+	gone   chan struct{}
+	// wctx is the writer's context, and stop ends it.
+	wctx context.Context
+	stop context.CancelFunc
 
 	// frames carries what the one reader read; closed when reading ends.
 	frames chan []byte
@@ -85,47 +105,69 @@ type pending struct {
 // close ends the connection without waiting for the peer: it runs on the
 // hub's state goroutine, which a slow peer must never hold up.
 func (s *sensor) close(why string) {
-	s.closeOnce.Do(func() {
+	if s.closed.CompareAndSwap(false, true) {
 		close(s.gone)
+		s.stop()
 		go func() { _ = s.ws.Close(websocket.StatusPolicyViolation, why) }()
-	})
+	}
 }
 
 // closeWait is close that sends the close frame before returning: off the
 // hub's state goroutine only.
 func (s *sensor) closeWait(why string) {
-	s.closeOnce.Do(func() {
+	if s.closed.CompareAndSwap(false, true) {
 		close(s.gone)
+		s.stop()
 		_ = s.ws.Close(websocket.StatusPolicyViolation, why)
-	})
+	}
 }
 
+// listing is the sensor as the owner last published it.
 func (s *sensor) listing() Sensor {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	if l := s.info.Load(); l != nil {
+		return *l
+	}
+	return Sensor{Name: s.name, Tenant: s.tenant, Public: s.tenant == Public, Capabilities: []string{}, Online: true}
+}
+
+// publish makes the owner's capabilities the directory's. Published values
+// are never changed after.
+func (s *sensor) publish() {
 	caps := s.caps
 	if caps == nil {
 		caps = []string{}
 	}
-	return Sensor{Name: s.name, Tenant: s.tenant, Location: s.location, Network: s.network, Public: s.tenant == Public,
-		Capabilities: caps, Why: s.why, Commands: s.tools, Programs: s.programs, Version: s.version, Online: true, Proved: true}
+	s.info.Store(&Sensor{Name: s.name, Tenant: s.tenant, Location: s.location, Network: s.network, Public: s.tenant == Public,
+		Capabilities: caps, Why: s.why, Commands: s.tools, Programs: s.programs, Version: s.version, Online: true, Proved: true})
 }
 
-// send signs and writes one frame.
-func (s *sensor) send(ctx context.Context, typ string, body any) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.sendLocked(ctx, typ, body)
-}
-
-func (s *sensor) sendLocked(ctx context.Context, typ string, body any) error {
-	b, err := s.sess.Seal(typ, body)
-	if err != nil {
-		return err
+// do runs fn on the owner and waits for it. False when the link ended
+// first, with fn not run.
+func (s *sensor) do(fn func()) bool {
+	done := make(chan struct{})
+	select {
+	case s.reqs <- func() { fn(); close(done) }:
+		<-done
+		return true
+	case <-s.owned:
+		return false
 	}
-	wctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	return s.ws.Write(wctx, websocket.MessageText, b)
+}
+
+// startTx starts the writer for sess once the hello is checked.
+func (s *sensor) startTx() {
+	write := func(ctx context.Context, b []byte) error {
+		if s.h.beforeWrite != nil {
+			s.h.beforeWrite(ctx, b)
+		}
+		return s.ws.Write(ctx, websocket.MessageText, b)
+	}
+	s.tx = link.NewSender(s.wctx, s.sess, write, link.SenderOptions{OnFail: func(err error) {
+		// Only the error: the writer can fail during the handshake, while the
+		// owner still sets who this is.
+		s.h.o.Log.Info("sensor link failed", "err", err)
+		s.close("write failed")
+	}})
 }
 
 // ServeHTTP takes a sensor's WebSocket at /sensor.
@@ -161,10 +203,15 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ws.SetReadLimit(preAuthBytes)
-	s := &sensor{h: h, ws: ws, conn: link.Nonce(16), admit: make(chan Enrolled, 1), runs: map[uint64]*pending{}, terms: map[string]*hubSession{},
-		gone: make(chan struct{}), frames: make(chan []byte)}
-	defer s.close("done")
 	ctx := r.Context()
+	// The writer's context ends with the link; the reader's does not, so a
+	// close frame goes out before the read stops.
+	wctx, stop := context.WithCancel(ctx)
+	defer stop()
+	s := &sensor{h: h, ws: ws, conn: h.nonce(16), admit: make(chan Enrolled, 1), runs: map[uint64]*pending{}, terms: map[string]*hubSession{},
+		gone: make(chan struct{}), frames: make(chan []byte), reqs: make(chan func()), owned: make(chan struct{}), wctx: wctx, stop: stop}
+	defer close(s.owned)
+	defer s.close("done")
 	// Pings from the start: Cloudflare closes a WebSocket idle for 100 s,
 	// and a sensor waiting for approval sends nothing.
 	go h.ping(ctx, s)
@@ -185,13 +232,13 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer h.goAway(s)
-	h.read(ctx, s)
+	h.read(s)
 }
 
 // handshake: challenge, a hello signed by the key it names, then that key's
 // entry: at once, by its join token, or after an operator approves its code.
 func (h *Hub) handshake(ctx context.Context, s *sensor) (Enrolled, error) {
-	nonce := link.Nonce(32)
+	nonce := h.nonce(32)
 	hctx, cancel := context.WithTimeout(ctx, helloTimeout)
 	defer cancel()
 	ch, _ := json.Marshal(link.Challenge{Type: "challenge", Conn: s.conn, Nonce: nonce, Origin: h.o.Origin})
@@ -215,6 +262,7 @@ func (h *Hub) handshake(ctx context.Context, s *sensor) (Enrolled, error) {
 	}
 	s.key, s.fp = key, link.Fingerprint(key)
 	s.sess = link.NewSession(s.conn, h.o.Key, []ed25519.PublicKey{key}, 1)
+	s.startTx()
 	s.tools, s.caps, s.why, s.version = hello.Tools, hello.Caps, hello.Why, hello.Version
 	s.sessionsOn = slices.Contains(hello.Features, link.FeatureSession) && len(hello.Programs) > 0
 	if s.sessionsOn {
@@ -253,7 +301,7 @@ func (h *Hub) handshake(ctx context.Context, s *sensor) (Enrolled, error) {
 		}
 	}()
 	h.o.Log.Info("sensor waiting for approval", "code", code, "fingerprint", s.fp)
-	if err := s.send(ctx, link.TypeEnroll, link.Enroll{Code: code, Expires: expires.Unix()}); err != nil {
+	if err := s.tx.Send(link.TypeEnroll, link.Enroll{Code: code, Expires: expires.Unix()}); err != nil {
 		return Enrolled{}, err
 	}
 	// Waiting, the sensor sends nothing; the reader notices it going away.
@@ -315,9 +363,12 @@ func (h *Hub) goLive(ctx context.Context, s *sensor, e Enrolled) bool {
 	if s.sessionsOn {
 		ready.Features = []string{link.FeatureSession}
 	}
-	if err := s.send(ctx, link.TypeReady, ready); err != nil {
+	// Written before the sensor replaces a live one: a ready that never
+	// reached it must not take its older connection offline.
+	if err := s.tx.SendSync(ctx, link.TypeReady, ready); err != nil {
 		return false
 	}
+	s.publish()
 	return h.do(ctx, func(st *state) {
 		// One live connection per key, and per name.
 		for name, old := range st.live {
@@ -340,13 +391,12 @@ func (h *Hub) goAway(s *sensor) {
 			h.o.Log.Info("sensor offline", "name", s.name)
 		}
 	})
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	// The owner's last act: nothing can reach its state once it returns.
 	for id, p := range s.runs {
 		delete(s.runs, id)
 		close(p.events)
 	}
-	s.endSessionsLocked()
+	s.endSessions()
 }
 
 func (h *Hub) ping(ctx context.Context, s *sensor) {
@@ -370,20 +420,29 @@ func (h *Hub) ping(ctx context.Context, s *sensor) {
 	}
 }
 
-// read takes a live sensor's frames until it goes.
-func (h *Hub) read(_ context.Context, s *sensor) {
-	for data := range s.frames {
-		if err := h.frame(s, data); err != nil {
-			h.o.Log.Info("sensor dropped", "name", s.name, "err", err)
-			s.close(err.Error())
+// read is the link's owner: it takes the sensor's frames and the work
+// others send it until the link goes.
+func (h *Hub) read(s *sensor) {
+	for {
+		select {
+		case data, ok := <-s.frames:
+			if !ok {
+				return
+			}
+			if err := h.frame(s, data); err != nil {
+				h.o.Log.Info("sensor dropped", "name", s.name, "err", err)
+				s.close(err.Error())
+				return
+			}
+		case fn := <-s.reqs:
+			fn()
+		case <-s.gone:
 			return
 		}
 	}
 }
 
 func (h *Hub) frame(s *sensor, data []byte) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	f, err := s.sess.Open(data)
 	if err != nil {
 		return err
@@ -422,6 +481,7 @@ func (h *Hub) frame(s *sensor, data []byte) error {
 			return err
 		}
 		s.caps, s.why = c.Caps, c.Why
+		s.publish()
 	default:
 		if s.sessionsOn {
 			return s.sessionFrame(f)
@@ -443,15 +503,20 @@ func (h *Hub) Run(ctx context.Context, tenant, name string, c tool.Call, input j
 		return Reply{}, tool.Fail("%s: its %s differs from this server's; it needs an update", name, c.Tool)
 	}
 	p := &pending{events: make(chan json.RawMessage, 64), result: make(chan link.Result, 1)}
-	s.mu.Lock()
-	s.nextID++
-	id := s.nextID
-	s.runs[id] = p
-	err := s.sendLocked(ctx, link.TypeRun, link.Run{ID: id, Tool: c.Tool, Input: input, Caller: c.Principal,
-		Expires: h.now().Add(runExpiry).Unix()})
-	s.mu.Unlock()
-	if err != nil {
-		h.forget(s, id)
+	var id uint64
+	var err error
+	if !s.do(func() {
+		s.nextID++
+		id = s.nextID
+		s.runs[id] = p
+		// Dropped unsent if the caller gives up while it waits in the queue:
+		// the sensor never starts a run nobody waits for.
+		err = s.tx.SendFor(ctx, link.TypeRun, link.Run{ID: id, Tool: c.Tool, Input: input, Caller: c.Principal,
+			Expires: h.now().Add(runExpiry).Unix()})
+		if err != nil {
+			delete(s.runs, id)
+		}
+	}) || err != nil {
 		return Reply{}, tool.Fail("%s: went away", name)
 	}
 	for {
@@ -473,17 +538,13 @@ func (h *Hub) Run(ctx context.Context, tenant, name string, c tool.Call, input j
 			}
 			return Reply{Status: tool.Status(res.Status), Out: res.Out, Message: res.Message}, nil
 		case <-ctx.Done():
-			h.forget(s, id)
-			_ = s.send(context.Background(), link.TypeCancel, link.Cancel{ID: id})
+			s.do(func() {
+				delete(s.runs, id)
+				_ = s.tx.Send(link.TypeCancel, link.Cancel{ID: id})
+			})
 			return Reply{}, ctx.Err()
 		}
 	}
-}
-
-func (h *Hub) forget(s *sensor, id uint64) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	delete(s.runs, id)
 }
 
 // codeAlphabet has no 0, O, 1, I, or L.

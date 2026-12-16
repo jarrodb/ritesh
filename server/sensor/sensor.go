@@ -22,7 +22,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -78,6 +78,18 @@ type Options struct {
 	MaxSessions int
 	// SessionIdle ends a session detached this long; zero is 24 hours.
 	SessionIdle time.Duration
+
+	// now is the clock, and endpoint the WebSocket URL to dial in place of
+	// the one Hub names; tests replace them to record byte-exact frames.
+	now      func() time.Time
+	endpoint string
+}
+
+func (o Options) clock() time.Time {
+	if o.now != nil {
+		return o.now()
+	}
+	return time.Now()
 }
 
 // LoadKey reads the key at path, or makes one there (mode 0600) when there
@@ -138,6 +150,9 @@ func Run(ctx context.Context, o Options) error {
 	if err != nil {
 		return err
 	}
+	if o.endpoint != "" {
+		endpoint = o.endpoint
+	}
 	pr := &proved{}
 	pr.prove(ctx, o)
 	go proveLoop(ctx, o, pr)
@@ -182,9 +197,13 @@ func sleep(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-// proved is what the sensor last proved.
+// proved is what the sensor last proved: a snapshot, replaced whole, never
+// changed after it is stored.
 type proved struct {
-	mu   sync.Mutex
+	cur atomic.Pointer[proof]
+}
+
+type proof struct {
 	caps []string
 	why  map[string]string
 }
@@ -194,15 +213,14 @@ func (p *proved) prove(ctx context.Context, o Options) {
 		return
 	}
 	caps, why := o.Prove(ctx)
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.caps, p.why = caps, why
+	p.cur.Store(&proof{caps: caps, why: why})
 }
 
 func (p *proved) get() ([]string, map[string]string) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.caps, p.why
+	if c := p.cur.Load(); c != nil {
+		return c.caps, c.why
+	}
+	return nil, nil
 }
 
 func proveLoop(ctx context.Context, o Options, pr *proved) {
@@ -253,31 +271,67 @@ func sensorURL(hub string) (string, error) {
 	return u.String(), nil
 }
 
-// conn is one connection to the hub.
+// conn is one connection to the hub. Its owner is the goroutine in session:
+// it alone receives (sess.Open), reads the frames the reader hands it, and
+// owns runs, so a run's goroutine reaches them through post. The writer (tx)
+// owns sess's sending side and the WebSocket's writes.
 type conn struct {
-	o        Options
-	pr       *proved
-	ws       *websocket.Conn
-	mu       sync.Mutex // guards sess's sending side and runs
-	sess     *link.Session
-	runs     map[uint64]context.CancelFunc
-	sent     []string          // the capabilities the hub last heard
-	sentWhy  map[string]string // and why the others failed
-	watching bool              // watchCaps runs, from the first ready
-	terms    *sessions         // nil without programs
-	termsOn  bool              // the hub speaks session/1: set by the reader
+	o    Options
+	pr   *proved
+	ws   *websocket.Conn
+	sess *link.Session
+	tx   *link.Sender
+
+	runs    map[uint64]context.CancelFunc // the owner's
+	sent    []string                      // the capabilities the hub last heard
+	sentWhy map[string]string             // and why the others failed
+	// watching: watchCaps runs, from the first ready. Once it does, it owns
+	// sent and sentWhy.
+	watching bool
+	terms    *sessions // nil without programs
+	termsOn  bool      // the hub speaks session/1: set by the owner
+
+	// reqs carries work for the owner; ended is closed when it has ended.
+	reqs  chan func()
+	ended chan struct{}
 }
 
-func (c *conn) send(ctx context.Context, typ string, body any) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	b, err := c.sess.Seal(typ, body)
-	if err != nil {
-		return err
+// send queues a frame without waiting: for goroutines that must not wait on
+// the network.
+func (c *conn) send(typ string, body any) error { return c.tx.Send(typ, body) }
+
+// sendWait queues a bulk frame, waiting for the one before it to be written,
+// until ctx ends: for a command's events and a program's output, which a slow
+// uplink holds back.
+func (c *conn) sendWait(ctx context.Context, typ string, body any) error {
+	return c.tx.SendWait(ctx, typ, body)
+}
+
+// post has the owner run fn, without waiting for it.
+func (c *conn) post(fn func()) {
+	select {
+	case c.reqs <- fn:
+	case <-c.ended:
 	}
-	wctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	return c.ws.Write(wctx, websocket.MessageText, b)
+}
+
+// reader is the connection's only reader. The owner hears of the error it
+// ends on from errs, once frames is closed.
+func (c *conn) reader(ctx context.Context, frames chan<- []byte, errs chan<- error) {
+	defer close(frames)
+	for {
+		_, data, err := c.ws.Read(ctx)
+		if err != nil {
+			errs <- err
+			return
+		}
+		select {
+		case frames <- data:
+		case <-ctx.Done():
+			errs <- ctx.Err()
+			return
+		}
+	}
 }
 
 // session runs one connection: challenge, hello, then the hub's frames.
@@ -299,7 +353,11 @@ func session(ctx context.Context, o Options, endpoint string, pr *proved, terms 
 	if err := json.Unmarshal(data, &ch); err != nil || ch.Type != "challenge" || ch.Conn == "" || ch.Nonce == "" {
 		return errors.New("not a challenge")
 	}
-	c := &conn{o: o, pr: pr, ws: ws, sess: link.NewSession(ch.Conn, o.Key, o.HubKeys, 0), runs: map[uint64]context.CancelFunc{}, terms: terms}
+	sctx, stop := context.WithCancelCause(ctx)
+	c := &conn{o: o, pr: pr, ws: ws, sess: link.NewSession(ch.Conn, o.Key, o.HubKeys, 0), runs: map[uint64]context.CancelFunc{}, terms: terms,
+		reqs: make(chan func()), ended: make(chan struct{})}
+	c.tx = link.NewSender(sctx, c.sess, func(wctx context.Context, b []byte) error { return ws.Write(wctx, websocket.MessageText, b) },
+		link.SenderOptions{OnFail: func(err error) { stop(err) }})
 	caps, why := pr.get()
 	c.sent, c.sentWhy = caps, why
 	hello := link.Hello{Nonce: ch.Nonce, Origin: strings.TrimSuffix(o.Hub, "/"), Key: link.EncodeKey(o.Key.Public().(ed25519.PublicKey)),
@@ -309,28 +367,60 @@ func session(ctx context.Context, o Options, endpoint string, pr *proved, terms 
 		hello.Features, hello.Programs = []string{link.FeatureSession}, terms.names()
 		defer terms.disconnected(c)
 	}
-	if err := c.send(ctx, link.TypeHello, hello); err != nil {
+	frames, readErr := make(chan []byte), make(chan error, 1)
+	go c.reader(sctx, frames, readErr)
+	// The goroutines are gone when session returns: stopped first, then
+	// waited for.
+	defer func() {
+		<-c.tx.Done()
+		for range frames {
+		}
+	}()
+	defer stop(nil)
+	defer func() {
+		close(c.ended)
+		c.cancelAll()
+	}()
+	if err := c.send(link.TypeHello, hello); err != nil {
 		return err
 	}
 
-	sctx, stop := context.WithCancel(ctx)
-	defer stop()
-	defer c.cancelAll()
 	for {
-		_, data, err := ws.Read(sctx)
-		if err != nil {
-			return err
-		}
-		// Open reads only the receiving side of sess, and only this
-		// goroutine receives: a send under way does not hold the keys back.
-		f, err := c.sess.Open(data)
-		if err != nil {
-			return err // not the hub, or not in order: drop the connection
-		}
-		if err := c.frame(sctx, f); err != nil {
-			return err
+		select {
+		case data, ok := <-frames:
+			if !ok {
+				return c.endErr(sctx, <-readErr)
+			}
+			// Open reads only the receiving side of sess, and only this
+			// goroutine receives: the writer sealing does not hold the keys back.
+			f, err := c.sess.Open(data)
+			if err != nil {
+				return err // not the hub, or not in order: drop the connection
+			}
+			if err := c.frame(sctx, f); err != nil {
+				return err
+			}
+		case fn := <-c.reqs:
+			fn()
+		case <-sctx.Done():
+			return c.endErr(sctx, nil)
 		}
 	}
+}
+
+// endErr is why the connection ended: what the hub said, else what the
+// writer failed on, else err.
+func (c *conn) endErr(ctx context.Context, err error) error {
+	if ce := (websocket.CloseError{}); errors.As(err, &ce) {
+		return err
+	}
+	if cause := context.Cause(ctx); cause != nil && !errors.Is(cause, context.Canceled) {
+		return cause
+	}
+	if err == nil {
+		err = ctx.Err()
+	}
+	return err
 }
 
 func (c *conn) frame(ctx context.Context, f link.Frame) error {
@@ -359,7 +449,7 @@ func (c *conn) frame(ctx context.Context, f link.Frame) error {
 		}
 		if c.terms != nil && !c.termsOn && slices.Contains(r.Features, link.FeatureSession) {
 			c.termsOn = true
-			c.terms.connected(ctx, c)
+			c.terms.connected(c)
 		}
 	case link.TypeRun:
 		r, err := link.Decode[link.Run](f)
@@ -372,11 +462,9 @@ func (c *conn) frame(ctx context.Context, f link.Frame) error {
 		if err != nil {
 			return err
 		}
-		c.mu.Lock()
 		if cancel, ok := c.runs[x.ID]; ok {
 			cancel()
 		}
-		c.mu.Unlock()
 	default:
 		if c.termsOn {
 			return c.terms.frame(ctx, c, f)
@@ -389,20 +477,18 @@ func (c *conn) frame(ctx context.Context, f link.Frame) error {
 // start runs r unless it expired or the sensor is at its limit.
 func (c *conn) start(ctx context.Context, r link.Run) {
 	refuse := func(msg string) {
-		_ = c.send(ctx, link.TypeResult, link.Result{ID: r.ID, Status: string(tool.StatusRefused), Message: msg})
+		_ = c.send(link.TypeResult, link.Result{ID: r.ID, Status: string(tool.StatusRefused), Message: msg})
 	}
-	if time.Now().Unix() > r.Expires {
+	if c.o.clock().Unix() > r.Expires {
 		refuse("the request expired before it arrived")
 		return
 	}
 	rctx, cancel := context.WithCancel(ctx)
-	c.mu.Lock()
 	_, dup := c.runs[r.ID]
 	busy := len(c.runs) >= maxRuns
 	if !dup && !busy {
 		c.runs[r.ID] = cancel
 	}
-	c.mu.Unlock()
 	switch {
 	case dup:
 		cancel()
@@ -413,16 +499,11 @@ func (c *conn) start(ctx context.Context, r link.Run) {
 		return
 	}
 	go func() {
-		defer func() {
-			c.mu.Lock()
-			delete(c.runs, r.ID)
-			c.mu.Unlock()
-			cancel()
-		}()
+		defer cancel()
 		n := 0
 		reply, err := Execute(rctx, c.o.Registry, tool.Call{Principal: r.Caller, Adapter: "sensor", Tool: r.Tool}, r.Input, func(ev json.RawMessage) {
 			if n++; n <= maxEventsPerRun {
-				_ = c.send(ctx, link.TypeEvent, link.Event{ID: r.ID, Event: ev})
+				_ = c.sendWait(ctx, link.TypeEvent, link.Event{ID: r.ID, Event: ev})
 			}
 		})
 		res := link.Result{ID: r.ID, Status: string(reply.Status), Out: reply.Out, Message: reply.Message}
@@ -432,13 +513,14 @@ func (c *conn) start(ctx context.Context, r link.Run) {
 				res = link.Result{ID: r.ID, Status: string(tool.StatusInternal)}
 			}
 		}
-		_ = c.send(ctx, link.TypeResult, res)
+		// The run counts against the limit until its result is queued: the
+		// hub cannot have it, and send the next, before that.
+		_ = c.sendWait(ctx, link.TypeResult, res)
+		c.post(func() { delete(c.runs, r.ID) })
 	}()
 }
 
 func (c *conn) cancelAll() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	for _, cancel := range c.runs {
 		cancel()
 	}
@@ -458,7 +540,7 @@ func (c *conn) watchCaps(ctx context.Context) {
 		if slices.Equal(caps, c.sent) && maps.Equal(why, c.sentWhy) {
 			continue
 		}
-		if c.send(ctx, link.TypeCaps, link.Caps{Caps: caps, Why: why}) == nil {
+		if c.send(link.TypeCaps, link.Caps{Caps: caps, Why: why}) == nil {
 			c.sent, c.sentWhy = caps, why
 		}
 	}
