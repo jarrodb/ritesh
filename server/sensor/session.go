@@ -677,18 +677,23 @@ func (s *termSession) readOutput() {
 	exit, err := s.prog.Wait()
 	s.closeProg()
 	close(s.stop)
-	s.do(s.finish)
-	s.m.remove(s)
 	// The last redraw goes before the end: the hub closes the attachment on
-	// it and would drop the rest of the screen.
+	// it and would drop the rest of the screen. Ended first, so nothing
+	// attaches meanwhile; the wait is outside the owner, and a detach or
+	// disconnect still cancels the redraw.
 	var drawn chan struct{}
-	s.do(func() { drawn = s.drawn })
+	s.do(func() {
+		s.ended = true
+		drawn = s.drawn
+	})
 	if drawn != nil {
 		select {
 		case <-drawn:
 		case <-s.m.ctx.Done():
 		}
 	}
+	s.do(s.finish)
+	s.m.remove(s)
 	st := link.State{SID: s.sid, State: link.StateEnded, Exit: exit}
 	if err != nil {
 		st.Message = err.Error()
