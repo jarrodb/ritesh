@@ -237,8 +237,10 @@ func (s *Sender) SendWaitFor(ctx context.Context, typ string, body any) error {
 	return s.sendBulk(ctx, ctx, typ, body)
 }
 
-// SendWaitWritten is SendWait that returns once the frame is written, or
-// skipped because ctx ended first.
+// SendWaitWritten is SendWaitFor that waits for the frame's write. It
+// returns the write's error; or ctx.Err() if ctx ended first, and then the
+// frame is dropped unsent if the writer had not taken it yet, and may still
+// be written if it had.
 func (s *Sender) SendWaitWritten(ctx context.Context, typ string, body any) error {
 	b, err := json.Marshal(body)
 	if err != nil {

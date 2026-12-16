@@ -528,7 +528,10 @@ func (s *termSession) attach(ctx context.Context, c *conn, att uint64, cols, row
 	// pass the link's frame limit. Sent from its own goroutine, waiting for
 	// room on the link, so a slow uplink slows the redraw and never the
 	// owner; live output read after this waits for drawn, so it goes after.
-	actx, cancel := context.WithCancel(ctx)
+	// Not a child of the connection's context, so a finished session leaves
+	// nothing registered on it: a dead connection's sender refuses with
+	// ErrClosed, which ends the redraw and the output just the same.
+	actx, cancel := context.WithCancel(context.Background())
 	s.attCtx, s.attCancel = actx, cancel
 	redraw, drawn := s.redraw(), make(chan struct{})
 	s.drawn = drawn
@@ -606,7 +609,7 @@ func (s *termSession) finish() {
 	}
 	// Ending is not detaching: the attachment's queued output and redraw
 	// still go, ahead of the end in the link's one queue, so its context is
-	// left to end with the connection rather than cancelled here.
+	// not cancelled here; nothing holds it once the session is gone.
 	s.attCtx, s.attCancel = nil, nil
 	s.setAtt(0, nil)
 	_ = s.vt.Close()
