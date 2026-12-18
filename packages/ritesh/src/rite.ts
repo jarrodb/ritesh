@@ -5,6 +5,7 @@ import { eggs as defaultEggs } from "./eggs/index.js"
 import { createKernel } from "./kernel/index.js"
 import { createParser } from "./parser/index.js"
 import { compose, createSaver, idbStore, parseSaved, type Saver } from "./persist/index.js"
+import { isTerminalReply } from "./term/filter.js"
 import { createVfs } from "./vfs/index.js"
 
 /** The rite version: RITE_VERSION, `rite --version`, and the parser's messages. */
@@ -39,12 +40,13 @@ export function createRiteOn(term: Term, options: Omit<HostOptions, "element">):
   for (const m of options.mounts ?? []) vfs.mount(m.path, m.provider)
 
   // Raw keys: while a command holds them, input goes to it and never reaches the editor.
-  let grab: { token: object; listener: (data: string) => void; off: () => void } | undefined
+  let grab: { token: object; listener: (data: string) => void; off: () => void; replies: boolean } | undefined
   const editorInput = new Set<(data: string) => void>()
+  // Terminal replies reach only a command that is a terminal itself.
   term.onInput((data) => {
-    if (grab) grab.listener(data)
-    else for (const listener of editorInput) listener(data)
-  })
+    if (grab && (grab.replies || !isTerminalReply(data))) grab.listener(data)
+    else if (!grab && !isTerminalReply(data)) for (const listener of editorInput) listener(data)
+  }, { replies: true })
   const routed = new Proxy(term, {
     get: (t, key) => {
       if (key === "onInput") {
@@ -82,13 +84,14 @@ export function createRiteOn(term: Term, options: Omit<HostOptions, "element">):
     },
     raw: (data) => term.write(data, "raw"),
     screen: (policy = "screen") => term.writer(policy),
+    ...(term.alternate ? { alternate: term.alternate.bind(term) } : {}),
     keys: (listener, o = {}) => {
       if (reading > 0) throw new RiteError("ENOTSUP", "tty", "a line is being read")
       release()
       const token = {}
       const gesture = o.gesture
       const off = gesture && term.onGesture ? term.onGesture((g: Gesture) => { gesture(g) }) : () => undefined
-      grab = { token, listener, off }
+      grab = { token, listener, off, replies: o.replies ?? false }
       return () => { if (grab?.token === token) release() }
     },
   }

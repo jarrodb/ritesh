@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"sync"
@@ -425,5 +426,245 @@ func TestSessionRedrawAltScreen(t *testing.T) {
 	}
 	if strings.Contains(got, "hello from echo") {
 		t.Errorf("the main screen's text drawn on the alternate one: %q", got)
+	}
+}
+
+// A redraw restores the scroll region and the cursor shape the program set,
+// and leaves synchronized output off; attached at another size, the region
+// goes, as a terminal's does when it is resized.
+func TestSessionRedrawRegionAndCursor(t *testing.T) {
+	w, ps := sessionWorld(t)
+	ctx := t.Context()
+	a, err := w.hub.Open(ctx, "tj", "box", "alice", "echo", nil, 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readUntil(t, a, "hello")
+	ps.last(t).say("\x1b[3;20r\x1b[5 q\x1b[?1004h\x1b[?2026hin tmux")
+	readUntil(t, a, "in tmux")
+	a.Detach(ctx)
+	_ = waitEnded(t, a)
+
+	b, err := w.hub.Attach(ctx, "tj", "box", "alice", a.ID, 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := readUntil(t, b, "in tmux")
+	got = got[strings.Index(got, "\x1b[0m\x1b[H\x1b[2J"):]
+	for _, want := range []string{"\x1b[3;20r", "\x1b[5 q", "\x1b[?1004h"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("redraw %q lacks %q", got, want)
+		}
+	}
+	if strings.Contains(got, "\x1b[?2026h") {
+		t.Errorf("redraw sets synchronized output again: %q", got)
+	}
+	if r, c := strings.LastIndex(got, "\x1b[3;20r"), strings.LastIndex(got, "H"); r > c {
+		t.Errorf("the region comes after the cursor, which it homes: %q", got)
+	}
+	b.Detach(ctx)
+	_ = waitEnded(t, b)
+
+	c, err := w.hub.Attach(ctx, "tj", "box", "alice", a.ID, 100, 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readUntil(t, c, "in tmux"); strings.Contains(got, "\x1b[3;20r") {
+		t.Errorf("region kept across a resize: %q", got)
+	}
+}
+
+// With origin mode on, the redrawn cursor's row counts from the region's top.
+func TestSessionRedrawOriginMode(t *testing.T) {
+	w, ps := sessionWorld(t)
+	ctx := t.Context()
+	a, err := w.hub.Open(ctx, "tj", "box", "alice", "echo", nil, 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readUntil(t, a, "hello")
+	ps.last(t).say("\x1b[5;20r\x1b[?6h\x1b[3;4Horigin")
+	readUntil(t, a, "origin")
+	a.Detach(ctx)
+	_ = waitEnded(t, a)
+	b, err := w.hub.Attach(ctx, "tj", "box", "alice", a.ID, 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := readUntil(t, b, "origin")
+	if !strings.Contains(got, "\x1b[?6h") || !strings.Contains(got, "\x1b[5;20r\x1b[3;10H") {
+		t.Errorf("redraw %q: want origin mode, the region, then the cursor at 3;10 within it", got)
+	}
+}
+
+// Each screen keeps its own scroll region: one set on the alternate screen
+// is not redrawn on the main screen after the program leaves it.
+func TestSessionRedrawRegionPerScreen(t *testing.T) {
+	w, ps := sessionWorld(t)
+	ctx := t.Context()
+	a, err := w.hub.Open(ctx, "tj", "box", "alice", "echo", nil, 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readUntil(t, a, "hello")
+	ps.last(t).say("\x1b[2;10r\x1b[?1049h\x1b[4;12r\x1b[?1049lback")
+	readUntil(t, a, "back")
+	a.Detach(ctx)
+	_ = waitEnded(t, a)
+	b, err := w.hub.Attach(ctx, "tj", "box", "alice", a.ID, 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := readUntil(t, b, "back")
+	if !strings.Contains(got, "\x1b[2;10r") || strings.Contains(got, "\x1b[4;12r") {
+		t.Errorf("redraw %q: want the main screen's region 2;10, not the alternate screen's 4;12", got)
+	}
+}
+
+// Entering the alternate screen again starts it with no region, as xterm
+// does: one left from the last visit is not redrawn.
+func TestSessionRedrawAltRegionFresh(t *testing.T) {
+	w, ps := sessionWorld(t)
+	ctx := t.Context()
+	a, err := w.hub.Open(ctx, "tj", "box", "alice", "echo", nil, 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readUntil(t, a, "hello")
+	ps.last(t).say("\x1b[?1049h\x1b[4;12r\x1b[?1049l\x1b[?1049hagain")
+	readUntil(t, a, "again")
+	a.Detach(ctx)
+	_ = waitEnded(t, a)
+	b, err := w.hub.Attach(ctx, "tj", "box", "alice", a.ID, 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readUntil(t, b, "again"); strings.Contains(got, "\x1b[4;12r") {
+		t.Errorf("a region from the last visit to the alternate screen redrawn: %q", got)
+	}
+}
+
+// Asking for the alternate screen while on it keeps its region.
+func TestSessionRedrawAltRegionKeptOnRepeat(t *testing.T) {
+	w, ps := sessionWorld(t)
+	ctx := t.Context()
+	a, err := w.hub.Open(ctx, "tj", "box", "alice", "echo", nil, 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readUntil(t, a, "hello")
+	ps.last(t).say("\x1b[?1049h\x1b[4;12r\x1b[?1049hstill")
+	readUntil(t, a, "still")
+	a.Detach(ctx)
+	_ = waitEnded(t, a)
+	b, err := w.hub.Attach(ctx, "tj", "box", "alice", a.ID, 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readUntil(t, b, "still"); !strings.Contains(got, "\x1b[4;12r") {
+		t.Errorf("the alternate screen's region lost on a repeated switch: %q", got)
+	}
+}
+
+// Origin mode turned on with the cursor above the region: the redrawn
+// cursor stays within the region, as xterm keeps it.
+func TestSessionRedrawOriginClamped(t *testing.T) {
+	w, ps := sessionWorld(t)
+	ctx := t.Context()
+	a, err := w.hub.Open(ctx, "tj", "box", "alice", "echo", nil, 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readUntil(t, a, "hello")
+	ps.last(t).say("\x1b[5;20r\x1b[1;1H\x1b[?6hclamp")
+	readUntil(t, a, "clamp")
+	a.Detach(ctx)
+	_ = waitEnded(t, a)
+	b, err := w.hub.Attach(ctx, "tj", "box", "alice", a.ID, 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := readUntil(t, b, "clamp")
+	i := strings.Index(got, "\x1b[5;20r")
+	if i < 0 {
+		t.Fatalf("no region in %q", got)
+	}
+	var row, col int
+	if _, err := fmt.Sscanf(got[i+len("\x1b[5;20r"):], "\x1b[%d;%dH", &row, &col); err != nil || row < 1 || row > 16 {
+		t.Errorf("cursor row %d (err %v) outside the region's 16 rows: %q", row, err, got)
+	}
+}
+
+// The cursor shape is one for both screens, as xterm keeps it: set on the
+// alternate screen, it is redrawn after the program leaves it.
+func TestSessionRedrawCursorShapeAcrossScreens(t *testing.T) {
+	w, ps := sessionWorld(t)
+	ctx := t.Context()
+	a, err := w.hub.Open(ctx, "tj", "box", "alice", "echo", nil, 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readUntil(t, a, "hello")
+	ps.last(t).say("\x1b[?1049h\x1b[3 q\x1b[?1049lshaped")
+	readUntil(t, a, "shaped")
+	a.Detach(ctx)
+	_ = waitEnded(t, a)
+	b, err := w.hub.Attach(ctx, "tj", "box", "alice", a.ID, 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readUntil(t, b, "shaped"); !strings.Contains(got, "\x1b[3 q") {
+		t.Errorf("redraw %q lacks the cursor shape set on the alternate screen", got)
+	}
+}
+
+// A soft reset puts the cursor shape back to the default, as xterm does: the
+// redraw sets none.
+func TestSessionRedrawCursorShapeSoftReset(t *testing.T) {
+	w, ps := sessionWorld(t)
+	ctx := t.Context()
+	a, err := w.hub.Open(ctx, "tj", "box", "alice", "echo", nil, 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readUntil(t, a, "hello")
+	ps.last(t).say("\x1b[5 q\x1b[!preset")
+	readUntil(t, a, "reset")
+	a.Detach(ctx)
+	_ = waitEnded(t, a)
+	b, err := w.hub.Attach(ctx, "tj", "box", "alice", a.ID, 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readUntil(t, b, "reset"); strings.Contains(got, "\x1b[5 q") {
+		t.Errorf("redraw %q sets a shape a soft reset cleared", got)
+	}
+}
+
+// A soft reset reaches the emulator too: origin mode and the region are off
+// in what it draws and in the modes a redraw sets, and the cursor stays.
+func TestSessionRedrawAfterSoftReset(t *testing.T) {
+	w, ps := sessionWorld(t)
+	ctx := t.Context()
+	a, err := w.hub.Open(ctx, "tj", "box", "alice", "echo", nil, 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readUntil(t, a, "hello")
+	ps.last(t).say("\x1b[5;20r\x1b[?6h\x1b[?1004h\x1b[3;4Hx\x1b[!psoft")
+	readUntil(t, a, "soft")
+	a.Detach(ctx)
+	_ = waitEnded(t, a)
+	b, err := w.hub.Attach(ctx, "tj", "box", "alice", a.ID, 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := readUntil(t, b, "soft")
+	if strings.Contains(got, "\x1b[?6h") || strings.Contains(got, "\x1b[5;20r") || strings.Contains(got, "\x1b[?1004h") {
+		t.Errorf("redraw %q keeps origin mode, focus reports, or the region after a soft reset", got)
+	}
+	// x at row 7 (3 within a region from 5), column 4; soft follows it, to column 9.
+	if !strings.HasSuffix(strings.TrimSuffix(got, "\x1b[?25h"), "\x1b[7;9H") {
+		t.Errorf("redraw %q: want the cursor at 7;9, after soft", got)
 	}
 }

@@ -311,8 +311,22 @@ export interface FakeProc {
   breakStdout(): void
   /** What went to the terminal unfiltered (tty.raw). */
   raw: string[]
+  /** What of raw came through a screen writer, which a real terminal guards, rather than tty.raw. */
+  drawn: string[]
   /** A key on the terminal, to whoever holds the keys; false when nobody does. */
   press(keys: string): boolean
+  /** Whether the holder of the keys asked for terminal replies too. */
+  replies(): boolean
+}
+
+/** The mode that left what went to a terminal on its alternate buffer, 0 for none, as xterm would read the mode lists. */
+function onAlternate(raw: string[]): number {
+  let mode = 0
+  // eslint-disable-next-line no-control-regex -- matching mode lists
+  for (const m of raw.join("").matchAll(/\x1b\[\?([\d;]*)([hl])/g)) {
+    for (const p of (m[1] ?? "").split(";").map(Number)) if ([47, 1047, 1049].includes(p)) mode = m[2] === "h" ? p : 0
+  }
+  return mode
 }
 
 export interface FakeProcOptions {
@@ -338,7 +352,9 @@ export function fakeProc(o: FakeProcOptions): FakeProc {
   const errWriter = stderr.getWriter()
   const control = new AbortController()
   const raw: string[] = []
+  const drawn: string[] = []
   let keys: ((data: string) => void) | undefined
+  let replies = false
   const proc: Proc = {
     argv: o.argv, flags: {}, args: o.argv.slice(1), subcommand: [],
     stdin, stdout, stderr,
@@ -359,12 +375,14 @@ export function fakeProc(o: FakeProcOptions): FakeProc {
             const filter = createOutputFilter(policy)
             return (data: string) => {
               const text = filter(data)
-              if (text !== "") raw.push(text)
+              if (text !== "") { raw.push(text); drawn.push(text) }
               return Promise.resolve()
             }
           },
-          keys: (listener) => {
+          alternate: () => onAlternate(raw),
+          keys: (listener, ko = {}) => {
             keys = listener
+            replies = ko.replies ?? false
             return () => { if (keys === listener) keys = undefined }
           },
         }
@@ -382,10 +400,12 @@ export function fakeProc(o: FakeProcOptions): FakeProc {
     abort: (reason) => { control.abort(reason) },
     breakStdout: () => { void outWriter.abort(new Error("reader exited")).catch(() => undefined) },
     raw,
+    drawn,
     press: (data) => {
       if (!keys) return false
       keys(data)
       return true
     },
+    replies: () => replies,
   }
 }

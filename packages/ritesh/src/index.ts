@@ -14,6 +14,7 @@ export function createRite(options: HostOptions): Rite {
     ...(options.theme ? { theme: options.theme } : {}),
     ...(options.font ? { font: options.font } : {}),
     ...(options.screenReaderMode !== undefined ? { screenReaderMode: options.screenReaderMode } : {}),
+    ...(options.clipboard ? { clipboard: true } : {}),
   })
   return createRiteOn(term, options)
 }

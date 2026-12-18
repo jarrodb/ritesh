@@ -434,6 +434,8 @@ describe("full screen", () => {
     expect(fake.out).toEqual(["before\n"])
     // The clipboard write and the cursor report request are filtered out.
     expect(fake.raw).toEqual(["\x1b[?1049h", "\x1b[H\x1b[2Jframe"])
+    // Not a terminal itself: no replies come with its keys.
+    expect(fake.replies()).toBe(false)
     expect(fake.press("q")).toBe(true)
     const keyed = await socket.take()
     expect([methodOf(keyed), paramsOf(keyed)]).toEqual(["proc.stdin", { pid, data: "q" }])
@@ -465,24 +467,81 @@ describe("full screen", () => {
   it("runs a command that takes all keys as a terminal: keys from its start, its screen switches passed through", async () => {
     const { client, socket } = await connected({ screen: true }, { allKeys: ["wait"] })
     const { fake, exit, pid } = await start(client, socket, { argv: ["wait"], tty, stdio: both })
-    // The keys are its from the start, with no switch of this terminal's own.
+    // The keys are its from the start, with no switch of this terminal's own, and the terminal's replies with them.
     await until(() => (fake.press("") ? true : undefined), "the keys")
     expect(fake.raw).toEqual([])
+    expect(fake.replies()).toBe(true)
     fake.press("ls\r")
     expect(paramsOf(await socket.take())).toEqual({ pid, data: "ls\r" })
-    // Its shell draws on the main buffer, "\n" as it is; its editor's switches reach the terminal.
-    socket.receive(note("proc.stdout", { pid, data: "a\r\nb\n\x1b[?1h\x1b[?2004h\x1b[6n\x1b[?10" }))
+    // Its shell draws on the main buffer, "\n" as it is, and all it writes reaches the terminal as
+    // it came, its editor's switches too, where the guards answer its query and refuse its window report.
+    socket.receive(note("proc.stdout", { pid, data: "a\r\nb\n\x1b[?1h\x1b[?2004h\x1b[6n\x1b[14t\x1b[?10" }))
     socket.receive(note("proc.stdout", { pid, data: "49hvim\x1b[?1049l$ " }))
-    await until(() => (fake.raw.includes("$ ") ? true : undefined), "the prompt")
-    expect(fake.raw).toEqual(["a\r\nb\n\x1b[?1h\x1b[?2004h", "\x1b[?1049h", "vim", "\x1b[?1049l", "$ "])
+    await until(() => (fake.raw.some((r) => r.endsWith("$ ")) ? true : undefined), "the prompt")
+    expect(fake.raw.join("")).toBe("a\r\nb\n\x1b[?1h\x1b[?2004h\x1b[6n\x1b[14t\x1b[?1049hvim\x1b[?1049l$ ")
     socket.receive(note("proc.exit", { pid, code: 0 }))
     expect(await exit).toBe(0)
     // Its modes go off, and what it drew stays: no switch back.
     const last = fake.raw.at(-1) ?? ""
-    expect(last).toContain("\x1b[?1l")
+    // A soft reset turns cursor keys and origin off without moving the cursor.
+    expect(last).toContain("\x1b[!p")
     expect(last).toContain("\x1b[?2004l")
     expect(last).not.toContain("\x1b[?1049l")
     expect(fake.press("x")).toBe(false)
+  })
+
+  it("leaves the alternate screen a terminal command entered in a mode list", async () => {
+    const { client, socket } = await connected({ screen: true }, { allKeys: ["wait"] })
+    const { fake, exit, pid } = await start(client, socket, { argv: ["wait"], tty, stdio: both })
+    await until(() => (fake.press("") ? true : undefined), "the keys")
+    socket.receive(note("proc.stdout", { pid, data: "\x1b[?1;1049;25hless" }))
+    await until(() => (fake.raw.some((r) => r.includes("less")) ? true : undefined), "less")
+    socket.receive(note("proc.exit", { pid, code: 0 }))
+    expect(await exit).toBe(0)
+    // Unseen as a switch here; the terminal says where it is.
+    expect(fake.raw.at(-1)).toContain("\x1b[?1049l")
+  })
+
+  it("resets a terminal command's modes when it ends before its output is drawn", async () => {
+    const { client, socket } = await connected({ screen: true }, { allKeys: ["wait"] })
+    const fake = fakeProc({ argv: ["wait"], tty, stdio: both })
+    const exit = client.commands.run("wait", fake.proc)
+    const frame = await socket.take()
+    const pid = paramsOf(frame).pid as number
+    // Its output and its exit arrive before the start's answer is acted on.
+    socket.receive(result(idOf(frame), {}))
+    socket.receive(note("proc.stdout", { pid, data: "\x1b[?1000;2026hgone" }))
+    socket.receive(note("proc.exit", { pid, code: 0 }))
+    expect(await exit).toBe(0)
+    expect(fake.raw.join("")).toMatch(/gone.*\[!p/s)
+  })
+
+  it("notes a switch split across chunks", async () => {
+    const { client, socket } = await connected({ screen: true }, { allKeys: ["wait"] })
+    const { fake, exit, pid } = await start(client, socket, { argv: ["wait"], tty, stdio: both })
+    await until(() => (fake.press("") ? true : undefined), "the keys")
+    socket.receive(note("proc.stdout", { pid, data: "a\x1b[?10" }))
+    await until(() => (fake.drawn.length > 0 ? true : undefined), "the first chunk")
+    socket.receive(note("proc.stdout", { pid, data: "47hmc" }))
+    await until(() => (fake.drawn.some((d) => d.includes("mc")) ? true : undefined), "mc")
+    socket.receive(note("proc.exit", { pid, code: 0 }))
+    expect(await exit).toBe(0)
+    expect(fake.raw.at(-1)).toContain("\x1b[?1047l")
+  })
+
+  it("draws a terminal command's switches through the guards, and leaves the way it entered", async () => {
+    const { client, socket } = await connected({ screen: true }, { allKeys: ["wait"] })
+    const { fake, exit, pid } = await start(client, socket, { argv: ["wait"], tty, stdio: both })
+    await until(() => (fake.press("") ? true : undefined), "the keys")
+    // A string left open before a switch: written apart, unguarded, the switch's ESC would end it outside the guards.
+    socket.receive(note("proc.stdout", { pid, data: "\x1b]11;rgb:ff/00/00\x1b[?1047hmc" }))
+    await until(() => (fake.drawn.some((d) => d.includes("mc")) ? true : undefined), "mc")
+    expect(fake.drawn.join("")).toBe("\x1b]11;rgb:ff/00/00\x1b[?1047hmc")
+    socket.receive(note("proc.exit", { pid, code: 0 }))
+    expect(await exit).toBe(0)
+    const last = fake.raw.at(-1) ?? ""
+    expect(last).toContain("\x1b[?1047l")
+    expect(last).not.toContain("\x1b[?1049l")
   })
 
   it("leaves the alternate screen a terminal command ended on", async () => {

@@ -9,6 +9,8 @@ export interface BrowserTermOptions {
   theme?: Theme
   font?: { family?: string; size?: number }
   screenReaderMode?: boolean
+  /** OSC 52 writes from a terminal in the terminal reach the clipboard; reads are never answered. */
+  clipboard?: boolean
 }
 
 function safeOpen(uri: string): void {
@@ -52,7 +54,11 @@ export function createBrowserTerm(element: HTMLElement, options: BrowserTermOpti
   })
   xterm.open(element)
   fit.fit()
-  const term = createTerm(xterm, new Unicode11Addon(), { fit: () => { fit.fit() } })
+  // Missing outside a secure context; a throw inside xterm's parser would stop it.
+  const clipboard = options.clipboard && "clipboard" in navigator
+    ? (text: string) => { navigator.clipboard.writeText(text).catch(() => undefined) }
+    : undefined
+  const term = createTerm(xterm, new Unicode11Addon(), { fit: () => { fit.fit() }, ...(clipboard ? { clipboard } : {}) })
   if (options.theme) term.setTheme(options.theme)
   return Object.assign(term, {
     onGesture: (listener: (g: Gesture) => void) => gestures(element, listener),
