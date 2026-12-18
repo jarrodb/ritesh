@@ -370,6 +370,18 @@ type termSession struct {
 	ended     bool        // the program ended or is being closed: no attach
 	killed    bool        // killed before its program started
 	exit      bool        // run returns
+
+	// track reads the program's output beside the emulator for what cvt
+	// keeps to itself or keeps otherwise than xterm: the scroll region of
+	// each screen, main and alternate, which screen the program is on, and
+	// the cursor shape it last set (DECSCUSR, one for both screens, as
+	// xterm keeps it; "" when none).
+	track       *ansi.Parser
+	regions     [2]region
+	onAlt       bool
+	cursorShape string
+	softReset   bool // track just read a DECSTR, which cvt does not apply
+
 }
 
 func newTermSession(m *sessions, o link.Open) *termSession {
@@ -384,6 +396,43 @@ func newTermSession(m *sessions, o link.Open) *termSession {
 		EnableMode:  func(mode ansi.Mode) { s.modes[ansi.SetMode(mode)] = true },
 		DisableMode: func(mode ansi.Mode) { delete(s.modes, ansi.SetMode(mode)) },
 		Title:       func(t string) { s.title = t },
+	})
+	s.track = ansi.NewParser()
+	s.track.SetDataSize(1) // OSC and DCS bodies are not needed: bounded, whatever the program sends
+	s.track.SetHandler(ansi.Handler{
+		HandleCsi: func(cmd ansi.Cmd, params ansi.Params) {
+			switch {
+			case cmd.Final() == 'r' && cmd.Prefix() == 0 && cmd.Intermediate() == 0:
+				top, _, _ := params.Param(0, 1)
+				bottom, _, _ := params.Param(1, 0)
+				s.setRegion(top, bottom)
+			case cmd.Final() == 'q' && cmd.Intermediate() == ' ' && cmd.Prefix() == 0: // DECSCUSR
+				shape, _, _ := params.Param(0, 0)
+				s.cursorShape = fmt.Sprintf("\x1b[%d q", shape)
+			case cmd.Final() == 'p' && cmd.Intermediate() == '!': // DECSTR: margins and cursor shape, as xterm resets them
+				s.regions[screenOf(s.onAlt)] = region{}
+				s.cursorShape = ""
+				s.softReset = true
+			case (cmd.Final() == 'h' || cmd.Final() == 'l') && cmd.Prefix() == '?':
+				// The switches cvt makes (not 47); going to the alternate
+				// screen from the main one starts it with no region, as
+				// xterm does.
+				params.ForEach(0, func(_, mode int, _ bool) {
+					if mode == 1047 || mode == 1049 {
+						alt := cmd.Final() == 'h'
+						if alt && !s.onAlt {
+							s.regions[1] = region{}
+						}
+						s.onAlt = alt
+					}
+				})
+			}
+		},
+		HandleEsc: func(cmd ansi.Cmd) {
+			if cmd.Final() == 'c' && cmd.Intermediate() == 0 { // RIS
+				s.regions, s.onAlt, s.cursorShape = [2]region{}, false, ""
+			}
+		},
 	})
 	go s.run()
 	return s
@@ -596,6 +645,8 @@ func (s *termSession) resize0(cols, rows int) {
 	}
 	s.cols, s.rows = cols, rows
 	s.vt.Resize(cols, rows)
+	// A terminal's margins reset when it is resized.
+	s.regions = [2]region{}
 	_ = s.prog.Resize(cols, rows)
 }
 
@@ -664,7 +715,7 @@ func (s *termSession) readOutput() {
 			var drawn chan struct{}
 			var actx context.Context
 			s.do(func() {
-				_, _ = s.vt.Write(data)
+				s.emulate(data)
 				att, c, drawn, actx = s.att, s.attConn, s.drawn, s.attCtx
 			})
 			if att != 0 && actx != nil {
@@ -739,8 +790,20 @@ func (s *termSession) redraw() []byte {
 	if s.title != "" {
 		b.WriteString(ansi.SetWindowTitle(s.title))
 	}
+	b.WriteString(s.cursorShape)
+	// The scroll region homes the cursor, so it comes before the cursor;
+	// with origin mode on, the cursor's row counts from the region's top.
 	pos := s.vt.CursorPosition()
-	fmt.Fprintf(&b, "\x1b[%d;%dH", pos.Y+1, pos.X+1)
+	row := pos.Y + 1
+	if r := s.regions[screenOf(s.vt.IsAltScreen())]; r.top != 0 {
+		fmt.Fprintf(&b, "\x1b[%d;%dr", r.top, r.bottom)
+		if s.modes[ansi.SetMode(ansi.ModeOrigin)] {
+			// Within the region, as xterm keeps it: cvt may have left the
+			// cursor above it when origin mode came on.
+			row = min(max(row-(r.top-1), 1), r.bottom-r.top+1)
+		}
+	}
+	fmt.Fprintf(&b, "\x1b[%d;%dH", row, pos.X+1)
 	if s.vt.CursorHidden() {
 		b.WriteString("\x1b[?25l")
 	} else {
@@ -749,12 +812,69 @@ func (s *termSession) redraw() []byte {
 	return []byte(b.String())
 }
 
+// emulate feeds output to the emulator and the tracker together. cvt does
+// not apply a soft reset (DECSTR), so the output is split after each one and
+// the emulator given what it resets in sequences it applies, the cursor put
+// back where it was: its screen and modes then agree with xterm's.
+func (s *termSession) emulate(data []byte) {
+	from := 0
+	for i, b := range data {
+		s.track.Advance(b)
+		if !s.softReset {
+			continue
+		}
+		s.softReset = false
+		_, _ = s.vt.Write(data[from : i+1])
+		from = i + 1
+		pos := s.vt.CursorPosition()
+		_, _ = fmt.Fprintf(s.vt, "%s\x1b[%d;%dH", decstr, pos.Y+1, pos.X+1)
+	}
+	_, _ = s.vt.Write(data[from:])
+}
+
+// decstr is what a soft reset changes in xterm, as sequences cvt applies:
+// origin, margins, insert, cursor keys, keypad, reverse wrap, wrap, cursor
+// visibility, focus reports, bracketed paste, synchronized output, colors,
+// and the G0 charset. Origin and margins home the cursor, which emulate
+// puts back.
+const decstr = "\x1b[?6l\x1b[r\x1b[4l\x1b[?1l\x1b>\x1b[?45l\x1b[?7h\x1b[?25h\x1b[?1004l\x1b[?2004l\x1b[?2026l\x1b[0m\x1b(B"
+
+// region is a scroll region's top and bottom rows, 1-based; zero is the
+// whole screen.
+type region struct{ top, bottom int }
+
+func screenOf(alt bool) int {
+	if alt {
+		return 1
+	}
+	return 0
+}
+
+// setRegion records DECSTBM on the screen the program is on, as a terminal
+// applies it: bottom 0 or past the screen is its last row, and a region of
+// fewer than two rows, or the whole screen, is no region.
+func (s *termSession) setRegion(top, bottom int) {
+	if bottom <= 0 || bottom > s.rows {
+		bottom = s.rows
+	}
+	top = max(top, 1)
+	if bottom-top < 1 {
+		return
+	}
+	r := region{top, bottom}
+	if top == 1 && bottom == s.rows {
+		r = region{}
+	}
+	s.regions[screenOf(s.onAlt)] = r
+}
+
 // screenMode reports the modes a redraw must not set again: the alternate
-// screens, which would clear what was just drawn, and the cursor, which the
-// redraw sets itself.
+// screens, which would clear what was just drawn, the cursor, which the
+// redraw sets itself, and synchronized output, which with nothing to end it
+// would stop the screen updating.
 func screenMode(seq string) bool {
 	switch seq {
-	case "\x1b[?47h", "\x1b[?1047h", "\x1b[?1049h", "\x1b[?25h":
+	case "\x1b[?47h", "\x1b[?1047h", "\x1b[?1049h", "\x1b[?25h", "\x1b[?2026h":
 		return true
 	}
 	return false

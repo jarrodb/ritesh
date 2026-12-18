@@ -34,17 +34,36 @@ export interface ProcsConfig {
 /** A program switching to and from the alternate screen. */
 const SCREEN_ON = /\x1b\[\?(?:1049|1047|47)h/
 const SCREEN_OFF = /\x1b\[\?(?:1049|1047|47)l/
-const SWITCH = /\x1b\[\?(?:1049|1047|47)[hl]/
 /* eslint-enable no-control-regex */
 const SWITCHES = ["1049", "1047", "47"].flatMap((m) => [`\x1b[?${m}h`, `\x1b[?${m}l`])
 /** The most stdout one write to the terminal carries: xterm yields between writes, not inside one. */
 const MAX_BATCH = 64 * 1024
 /** What the client writes to leave the screen whatever state it was left in. */
-const SCREEN_RESTORE = "\x1b[0m\x1b[?25h\x1b[?7h\x1b[r\x1b[?1049l"
+export const SCREEN_RESTORE = "\x1b[0m\x1b[?25h\x1b[?7h\x1b[r\x1b[?1049l"
+/** After a terminal command that ended on the alternate buffer: the main buffer keeps margins of its own, reset without moving the cursor. */
+export const MAIN_MARGINS_OFF = "\x1b7\x1b[r\x1b8"
+/**
+ * What the client writes when a terminal command ends: its modes off, and,
+ * on the alternate buffer, off it by the mode that switched to it (0: on the
+ * normal one). No CSI r on the alternate buffer first: 47 and 1047 carry its
+ * cursor back, and CSI r homes it.
+ */
+export function terminalLeave(altMode: number): string {
+  return TERMINAL_MODES_OFF + TERMINAL_RESTORE + (altMode ? `\x1b[?${altMode}l${MAIN_MARGINS_OFF}` : "")
+}
 /** What the client writes after a terminal command that ended on the main buffer. */
-const TERMINAL_RESTORE = "\x1b[0m\x1b[?25h\x1b[?7h\x1b7\x1b[r\x1b8"
-/** The modes a terminal command may leave on, turned off when it ends. */
-const TERMINAL_MODES_OFF = "\x1b[?1l\x1b>\x1b[?12l\x1b[?2004l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[4l\x1b(B\x1b)B\x1b[0 q"
+export const TERMINAL_RESTORE = "\x1b[0m\x1b[?25h\x1b[?7h"
+/**
+ * The modes a terminal command may leave on, turned off when it ends. CAN
+ * first, ending a sequence its output left unfinished, then a soft reset
+ * (DECSTR): margins, origin, insert, wrap, reverse wrap, cursor
+ * keys, and charsets, without moving the cursor, as resetting origin mode
+ * alone would. Then what it leaves: keypad, reverse video, left and right
+ * margins, cursor blink, mouse, focus, alternate scroll, bracketed paste,
+ * synchronized output, automatic newline, the G1 charset, cursor shape, and
+ * an open link.
+ */
+export const TERMINAL_MODES_OFF = "\x18\x1b[!p\x1b[20l\x1b>\x1b[?5l\x1b[?69l\x1b[?12l\x1b[?9l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l\x1b[?1015l\x1b[?1016l\x1b[?1004l\x1b[?1007l\x1b[?2004l\x1b[?2026l\x1b(B\x1b)B\x0f\x1b[0 q\x1b]8;;\x07"
 /** Whether text may be the start of a switch the next chunk finishes. */
 function switchPrefix(text: string): boolean {
   return SWITCHES.some((sw) => sw.length > text.length && sw.startsWith(text))
@@ -83,8 +102,6 @@ interface Running {
    * screen passed through, until it ends.
    */
   terminal: boolean
-  /** A terminal command left the alternate screen on. */
-  alt: boolean
   /** Stdout queued on tail and not yet written: what else comes joins it. */
   batch: { text: string } | undefined
   /** Stdin is the raw keys now, not lines: no eof is sent for it. */
@@ -174,7 +191,6 @@ export class RemoteProcs implements CommandSource {
     const entry: Running = {
       pid, name, proc, done, resolve,
       terminal: false,
-      alt: false,
       batch: undefined,
       tail: Promise.resolve(),
       ended: false,
@@ -335,22 +351,14 @@ export class RemoteProcs implements CommandSource {
     else await entry.proc.out(data)
   }
 
-  /** A terminal command's output: drawn, with its screen switches passed to the terminal. */
+  /**
+   * A terminal command's output: drawn whole through the terminal's guards,
+   * its buffer switches too, since a switch written apart, unguarded, would
+   * end a string the command left open outside them.
+   */
   private async terminalOutput(entry: Running, chunk: string): Promise<void> {
     await this.enterTerminal(entry)
-    const tty = entry.proc.tty
-    if (!tty) return
-    let data = entry.held + chunk
-    entry.held = ""
-    for (;;) {
-      const sw = SWITCH.exec(data)
-      if (!sw) break
-      await this.draw(entry, data.slice(0, sw.index))
-      await tty.raw(sw[0])
-      entry.alt = sw[0].endsWith("h")
-      data = data.slice(sw.index + sw[0].length)
-    }
-    await this.draw(entry, this.holdTail(entry, data))
+    if (entry.proc.tty) await this.draw(entry, chunk)
   }
 
   /** A tail that may begin a switch waits for the next chunk; the rest is returned. */
@@ -361,10 +369,16 @@ export class RemoteProcs implements CommandSource {
     return data.slice(0, esc)
   }
 
-  /** A terminal command takes the keys and draws, once, on the buffer it is on. */
+  /**
+   * A terminal command takes the keys and draws, once, on the buffer it is
+   * on. Output that comes after it ended (an exit faster than its first
+   * draw) is still drawn on its screen, without the keys, so the reset on
+   * leaving, queued after it, follows it.
+   */
   private async enterTerminal(entry: Running): Promise<void> {
-    if (entry.screen || entry.ended) return
-    await this.enterScreen(entry, false)
+    if (entry.screen) return
+    if (entry.ended) entry.screen = true
+    else await this.enterScreen(entry, false)
   }
 
   private async draw(entry: Running, data: string): Promise<void> {
@@ -385,7 +399,7 @@ export class RemoteProcs implements CommandSource {
     await entry.reader?.cancel().catch(() => undefined)
     for (let tries = 0; tries < 50 && !entry.ended; tries++) {
       try {
-        entry.releaseKeys = tty.keys((keys) => { this.key(entry, keys) })
+        entry.releaseKeys = tty.keys((keys) => { this.key(entry, keys) }, { replies: entry.terminal })
         return
       } catch {
         // The line read is still unwinding.
@@ -418,8 +432,9 @@ export class RemoteProcs implements CommandSource {
     const held = entry.releaseKeys !== undefined
     entry.releaseKeys?.()
     entry.releaseKeys = undefined
-    // A terminal command's modes go off; on the main buffer, what it drew stays.
-    if (tty && entry.terminal) await tty.raw(TERMINAL_MODES_OFF + (entry.alt ? SCREEN_RESTORE : TERMINAL_RESTORE))
+    // A terminal command's modes go off; on the main buffer, what it drew stays. The terminal
+    // says which buffer it is on, and which mode switched it there, as it parsed them.
+    if (tty && entry.terminal) await tty.raw(terminalLeave(tty.alternate?.() ?? 0))
     else if (tty) await tty.raw(SCREEN_RESTORE)
     // The line read stdin had was given up for the keys and cannot come
     // back: stdin ends, so a read for a line after the screen is not left

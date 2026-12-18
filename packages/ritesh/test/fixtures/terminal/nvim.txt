@@ -1,0 +1,88 @@
+[?1049h[22;0;0t[?1h=[H[2J[?2004h[?69$p[?2026$p[?2027$p[?2031$p[?2048$p[0m[4:3mP$qm\[?u[c]11;?[5n[?25h]11;?[5n[?25l(B[m[H                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                [1 q[?1002h[?1006h[H[?25h[?25l[?1004h[?25hP+q5463;524742;73657472676266;73657472676262\[0m[48;2;1;2;3mP$qm\[c[?25l(B[m[23B[J[93mdefaults.lua: Did not detect DSR response from terminal. This results in a slowe[H(B[m  1 line 001: the quick brown fox jumps over the lazy dog   [K
+  2 line 002: the quick brown fox jumps over the lazy dog   [K
+  3 line 003: the quick brown fox jumps over the lazy dog   [K
+  4 line 004: the quick brown fox jumps over the lazy dog   [K
+  5 line 005: the quick brown fox jumps over the lazy dog   [K
+  6 line 006: the quick brown fox jumps over the lazy dog   [K
+  7 line 007: the quick brown fox jumps over the lazy dog   tab[K
+  8 line 008: the quick brown fox jumps over the lazy dog   [K
+  9 line 009: the quick brown fox jumps over the lazy dog   [K
+ 10 line 010: the quick brown fox jumps over the lazy dog   [K
+ 11 line 011: the quick brown fox jumps over the lazy dog   [K
+ 12 line 012: the quick brown fox jumps over the lazy dog   [K
+ 13 line 013: the quick brown fox jumps over the lazy dog   [K
+ 14 line 014: the quick brown fox jumps over the lazy dog   tab[K
+ 15 line 015: the quick brown fox jumps over the lazy dog   [K
+ 16 line 016: the quick brown fox jumps over the lazy dog   [K
+ 17 line 017: the quick brown fox jumps over the lazy dog   [K
+ 18 line 018: the quick brown fox jumps over the lazy dog   [K
+ 19 line 019: the quick brown fox jumps over the lazy dog   [K
+ 20 line 020: the quick brown fox jumps over the lazy dog   [K
+ 21 line 021: the quick brown fox jumps over the lazy dog   tab[K
+ 22 line 022: the quick brown fox jumps over the lazy dog   [K
+(B[0;7mnotes.txt                                                     1,1            Top[24;70H(B[m<20>      [2 q[2 q[H  1 line 001: the quick brown fox jumps over the lazy dog[K
+  2 line 002: the quick brown fox jumps over the lazy dog[K
+  3 line 003: the quick brown fox jumps over the lazy dog[K
+  4 line 004: the quick brown fox jumps over the lazy dog[K
+  5 line 005: the quick brown fox jumps over the lazy dog[K
+  6 line 006: the quick brown fox jumps over the lazy dog[K
+  7 line 007: the quick brown fox jumps over the lazy dog   tab[K
+  8 line 008: the quick brown fox jumps over the lazy dog[K
+  9 line 009: the quick brown fox jumps over the lazy dog[K
+ 10 line 010: the quick brown fox jumps over the lazy dog[K
+ 11 line 011: the quick brown fox jumps over the lazy dog[K
+ 12 line 012: the quick brown fox jumps over the lazy dog[K
+ 13 line 013: the quick brown fox jumps over the lazy dog[K
+ 14 line 014: the quick brown fox jumps over the lazy dog   tab[K
+ 15 line 015: the quick brown fox jumps over the lazy dog[K
+ 16 line 016: the quick brown fox jumps over the lazy dog[K
+ 17 line 017: the quick brown fox jumps over the lazy dog[K
+ 18 line 018: the quick brown fox jumps over the lazy dog[K
+ 19 line 019: the quick brown fox jumps over the lazy dog[K
+ 20 line 020: the quick brown fox jumps over the lazy dog[K
+ 21 line 021: the quick brown fox jumps over the lazy dog   tab[K
+ 22 line 022: the quick brown fox jumps over the lazy dog[K
+(B[0;7mnotes.txt                                                     1,1            Top
+(B[m[93mdefaults.lua: Did not detect DSR response from terminal. This results(B[m<20>      [93me[1;5H[?25h[?25l[24;70H(B[m    [23;65H(B[0;7m6[1;10H[?25h[?25l[C(B[m51 line 05[2;2H52 line 05[3;2H53 line 05[4;2H54 line 05[5;2H55 line 05[6;2H56 line 056: the quick brown fox jumps over the lazy dog   tab[7;2H57 line 057: the quick brown fox jumps over the lazy dog      [8;2H58 line 05[9;2H59 line 05[10;2H60 line 06[11;2H61 line 06[12;2H62 line 06[13;2H63 line 063: the quick brown fox jumps over the lazy dog   tab[14;2H64 line 064: the quick brown fox jumps over the lazy dog      [15;2H65 line 06[16;2H66 line 06[17;2H67 line 06[18;2H68 line 06[19;2H69 line 06[20;2H70 line 070: the quick brown fox jumps over the lazy dog   tab[21;2H71 line 071: the quick brown fox jumps over the lazy dog      [22;2H72 line 07[23;63H(B[0;7m61,6           28%[11;10H[?25h[?25l[1;2H(B[m36 line 036[2;2H   over the lazy dog   [15X[3;2H37 line 037[4;2H   over the lazy dog   [15X[5;2H38 line 038[6;2H   over the lazy dog   [15X[7;2H39 line 039[8;2H   over the lazy dog   [15X[9;2H40 line 040[10;2H   over the lazy dog   [15X[11;2H41 line 04[12;2H   over the lazy dog   [15X[13;2H42 line 042[14;2H   over the lazy dog   tab[12X[15;2H43 line 043[16;2H   over the lazy dog   [15X[17;2H44 line 044[18;2H   over the lazy dog   [15X[19;2H45 line 045[20;2H   over the lazy dog   [15X[21;2H46 line 046[22;2H   over the lazy dog   [15X[1;41H│[2;41H│[3;41H│[4;41H│[5;41H│[6;41H│[7;41H│[8;41H│[9;41H│[10;41H│[11;41H│[12;41H│[13;41H│[14;41H│[15;41H│[16;41H│[17;41H│[18;41H│[19;41H│[20;41H│[21;41H│[22;41H│[23;23H(B[0;7m41,6           18%[1;42H(B[m 51 line 051: the quick brown fox jumps[2;42H     over the lazy dog[3;42H 52 line 052: the quick brown fox jumps[4;42H     over the lazy dog[5;42H 53 line 053: the quick brown fox jumps[6;42H     over the lazy dog[7;42H 54 line 054: the quick brown fox jumps[8;42H     over the lazy dog[9;42H 55 line 055: the quick brown fox jumps[10;42H     over the lazy dog[11;42H 56 line 056: the quick brown fox jumps[12;42H     over the lazy dog   tab[13;42H 57 line 057: the quick brown fox jumps[14;42H     over the lazy dog[15;42H 58 line 058: the quick brown fox jumps[16;42H     over the lazy dog[17;42H 59 line 059: the quick brown fox jumps[18;42H     over the lazy dog[19;42H 60 line 060: the quick brown fox jumps[20;42H     over the lazy dog[21;42H 61 line 061: the quick brown fox jumps[22;42H     over the lazy dog[23;42H(B[0;1;4mnotes.txt            61,6           26%[11;10H[?25h[?25l[H(B[m194 line 194
+
+195 line 195
+
+196 line 196[6;25Htab
+197 line 197
+
+198 line 198
+
+199 line 199
+
+200 line 200[14;25H   
+~[39X
+~[39X
+~[39X
+~[39X
+~[39X
+~[39X
+~[39X
+~[39X[23;23H(B[0;7m200,6          Bot[13;10H[?25h[?25l[2 q[?1002l[?1006l(B[m[?25h[2 q[?1l>[>4;0m[?2004l[?1004l[c[?25h[?25l[11B[?1049l[23;0;0t[?25h

@@ -31,7 +31,7 @@ The first message is the `rite.hello` request. Until it succeeds the server acce
 
 Params: `protocol` (`"rite.1"`), `version` (client version), `token`, optional `session` (to resume), `tty` (`cols`, `rows`), `capabilities` (strings).
 
-Result: `session`, `resumed`, `commands` (descriptors: `name`, `summary`, `usage`, optional `flags`, `subcommands`, `inputSchema`, `outputSchema`, `eventSchema`, `allKeys`: the command is a terminal itself; with term.screen it takes every key, ^C included, from its start and draws on the terminal's buffers, its alternate-screen switches passed through), `limits` (`maxMessageBytes`, `maxProcs`, `maxOutputBytes`, `idleSeconds`), `capabilities`, optional `motd`.
+Result: `session`, `resumed`, `commands` (descriptors: `name`, `summary`, `usage`, optional `flags`, `subcommands`, `inputSchema`, `outputSchema`, `eventSchema`, `allKeys`: the command is a terminal itself; with term.screen it takes every key, ^C included, from its start and draws on the terminal's buffers, its alternate-screen switches passed through, and the terminal's replies to its queries sent back as its input; its output reaches the terminal whole, which refuses from it a full reset, window operations, color changes, and clipboard reads), `limits` (`maxMessageBytes`, `maxProcs`, `maxOutputBytes`, `idleSeconds`), `capabilities`, optional `motd`.
 
 - The token comes from a host callback, called on every connection attempt. The server never logs it.
 - A session id is 128 random bits, bound to the principal that authenticated it, valid for 10 minutes after a disconnect.

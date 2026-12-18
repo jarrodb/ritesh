@@ -284,9 +284,13 @@ export interface Tty {
    * still moves focus off the terminal, and Shift+F3 is lost (it reads as a
    * cursor report). Returns the release, which resets bracketed paste, colors,
    * and the cursor; the process ending or being interrupted releases it too,
-   * and also leaves the alternate screen.
+   * and also leaves the alternate screen. With `replies`, the terminal's
+   * answers to queries (cursor, device, and mode reports) come too, for a
+   * command that is a terminal itself.
    */
-  keys?(listener: (data: string) => void, o?: { gesture?: (g: Gesture) => void }): () => void
+  keys?(listener: (data: string) => void, o?: { gesture?: (g: Gesture) => void; replies?: boolean }): () => void
+  /** 0 on the normal buffer; on the alternate one, the mode that switched to it (47, 1047, 1049), as the terminal itself parsed it. */
+  alternate?(): number
 }
 
 /** A touch on the terminal while a command holds raw keys. */
@@ -524,8 +528,10 @@ export interface Term {
    * writer.
    */
   writer(policy: OutputPolicy): (chunk: string) => Promise<void>
-  /** Key input, already decoded into strings, terminal replies discarded. Returns an unsubscribe. */
-  onInput(listener: (data: string) => void): () => void
+  /** 0 on the normal buffer; on the alternate one, the mode that switched to it: 47, 1047, or 1049. */
+  alternate?(): number
+  /** Key input, already decoded into strings. Terminal replies are discarded unless `replies` is set. Returns an unsubscribe. */
+  onInput(listener: (data: string) => void, o?: { replies?: boolean }): () => void
   /** Touch swipes and taps on the terminal (browser only). Returns an unsubscribe. */
   onGesture?(listener: (g: Gesture) => void): () => void
   onResize(listener: (size: TermSize) => void): () => void
@@ -620,6 +626,8 @@ export interface HostOptions {
   /** The terminal's font. Load web fonts before createRite so the cell size is measured right. */
   font?: { family?: string; size?: number }
   screenReaderMode?: boolean
+  /** Let a terminal in the terminal (ssh, hop) write the clipboard with OSC 52. Reads are never answered. Default false. */
+  clipboard?: boolean
   onAction?: (e: ActionEvent) => void
   /** The session ended (`exit`, or Ctrl-D on an empty line). Given, the host decides what follows: dispose to close, or leave it and rite offers a restart. */
   onEnd?: () => void

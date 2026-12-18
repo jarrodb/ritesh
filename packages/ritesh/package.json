@@ -108,7 +108,7 @@
         "!dist/games.js",
         "!dist/signin.js"
       ],
-      "limit": "80 kB",
+      "limit": "82 kB",
       "gzip": true
     },
     {

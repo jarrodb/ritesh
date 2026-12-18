@@ -28,11 +28,9 @@ export function createOutputFilter(policy: OutputPolicy): OutputFilter {
  *         movement and position, erase, insert and delete, scroll region,
  *         save and restore, and the cursor and wrap modes. OSC, DCS, other modes, and queries the terminal would answer
  *         (device status, attributes, window reports) are removed.
- * terminal: screen plus what a terminal in the terminal (ssh) passes on:
- *         "\n" unchanged, the bell, application cursor and keypad, bracketed
- *         paste, mouse reports, cursor shape, insert mode, charset
- *         designators, index and tab stops. Queries, OSC, DCS, and the
- *         alternate screen switches (remote/procs makes those) still never pass.
+ * terminal: unchanged, for a terminal in the terminal (ssh, hop). What it may
+ *         not do is refused inside xterm's own parser (term.ts guards), so
+ *         it is judged as xterm reads it.
  * raw:    unchanged, including newlines.
  *
  * An unterminated sequence at the end is dropped; streams use createOutputFilter.
@@ -42,8 +40,8 @@ export function filterOutput(data: string, policy: OutputPolicy): string {
 }
 
 function filterChunk(data: string, policy: OutputPolicy): { text: string; rest: string } {
-  if (policy === "raw") return { text: data, rest: "" }
-  const drawing = policy === "screen" || policy === "terminal"
+  if (policy === "raw" || policy === "terminal") return { text: data, rest: "" }
+  const drawing = policy === "screen"
   let out = ""
   let i = 0
   while (i < data.length) {
@@ -51,15 +49,13 @@ function filterChunk(data: string, policy: OutputPolicy): { text: string; rest: 
     if (c === ESC || c === 0x9b || c === 0x9d || c === 0x90 || (c >= 0x98 && c <= 0x9f)) {
       const end = sequenceEnd(data, i)
       if (end < 0) return { text: out, rest: data.slice(i) }
-      const keep = (policy !== "plain" && isSgr(data, i, end)) || (drawing && isScreenSafe(data, i, end)) || (policy === "terminal" && isTerminalSafe(data, i, end))
+      const keep = (policy !== "plain" && isSgr(data, i, end)) || (drawing && isScreenSafe(data, i, end))
       if (keep) out += normalizeSgr(data.slice(i, end))
       i = end
       continue
     }
     if (c === 0x0a) {
-      out += policy === "terminal" ? "\n" : "\r\n"
-    } else if (policy === "terminal" && c === BEL) {
-      out += "\x07"
+      out += "\r\n"
     } else if (c === 0x09) {
       out += "\t"
     } else if (drawing && (c === 0x0d || c === 0x08)) {
@@ -140,30 +136,26 @@ function isScreenSafe(s: string, start: number, end: number): boolean {
   return !params.startsWith("?") && SCREEN_FINALS.includes(final)
 }
 
-/** Private modes a terminal in the terminal may set: application cursor, blink, bracketed paste, and mouse reports. */
-const TERMINAL_MODES = new Set(["?1", "?12", "?2004", "?1000", "?1002", "?1003", "?1006"])
-
-/** What a terminal in the terminal sends beyond a full-screen program: modes, keypad, charsets, cursor shape, tab stops. */
-function isTerminalSafe(s: string, start: number, end: number): boolean {
-  const seq = normalizeSgr(s.slice(start, end))
-  // Keypad application and normal, index, next line, tab set, and the G0 and G1 charsets.
-  if (/^\x1b[=>DEH]$/.test(seq) || /^\x1b[()][0AB]$/.test(seq)) return true
-  // Soft reset (DECSTR): margins, origin mode, and modes back to their defaults.
-  if (seq === "\x1b[!p") return true
-  // Cursor shape (DECSCUSR) and tab clear.
-  if (/^\x1b\[[0-6]? q$/.test(seq) || /^\x1b\[[03]?g$/.test(seq)) return true
-  const m = /^\x1b\[([?]?[0-9;]*)([hl])$/.exec(seq)
-  if (!m) return false
-  const params = m[1] ?? ""
-  if (params === "4") return true // insert mode
-  return params.startsWith("?") && params.slice(1).split(";").every((p) => TERMINAL_MODES.has("?" + p) || SCREEN_MODES.has("?" + p))
-}
-
 function normalizeSgr(seq: string): string {
   return seq.startsWith("\x9b") ? "\x1b[" + seq.slice(1) : seq
 }
 
-/** True for input that is a terminal reply, not a key: cursor and device reports, OSC and DCS strings. */
+/** True for input that is a terminal reply, not a key: cursor, device, and mode reports, OSC and DCS strings. */
 export function isTerminalReply(data: string): boolean {
-  return /^\x1b\[[?>]?[\d;]*[Rcn]$/.test(data) || /^\x1b[\]P]/.test(data)
+  return /^\x1b\[[?>]?[\d;]*(?:[Rcn]|\$y)$/.test(data) || /^\x1b[\]P]/.test(data)
+}
+
+/** The most text one OSC 52 write may put on the clipboard. */
+const CLIPBOARD_MAX = 1 << 20
+
+/** An OSC 52 body ("c;<base64>") as text, or undefined for a read or what does not decode. */
+export function clipboardText(body: string): string | undefined {
+  const data = body.slice(body.indexOf(";") + 1)
+  if (body.indexOf(";") < 0 || data === "?" || data.length > (CLIPBOARD_MAX * 4) / 3 + 4) return undefined
+  try {
+    const bytes = Uint8Array.from(atob(data), (ch) => ch.charCodeAt(0))
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes)
+  } catch {
+    return undefined
+  }
 }

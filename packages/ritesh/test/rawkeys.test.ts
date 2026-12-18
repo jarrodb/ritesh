@@ -58,6 +58,49 @@ describe("raw keys", () => {
     rite.dispose()
   })
 
+  it("gives terminal replies to a command that asks for them, and to nothing else", async () => {
+    const asked = (replies: boolean, log: string[]) => defineCommand({
+      name: replies ? "term" : "plain", summary: "asks the terminal", usage: "term",
+      run: async (p) => {
+        const tty = p.tty
+        if (!tty?.keys || !tty.screen) throw new Error("no raw keys")
+        const draw = tty.screen("terminal")
+        await new Promise<void>((resolve) => {
+          const release = tty.keys?.((data) => {
+            log.push(data)
+            if (data.includes("q")) { release?.(); resolve() }
+          }, { replies })
+          void draw("\x1b[c\x1b[6n")
+        })
+      },
+    })
+    const withReplies: string[] = []
+    const without: string[] = []
+    const h = headlessTerm(80, 24)
+    const rite = createRiteOn(h.term, { history: "memory", commands: [asked(true, withReplies), asked(false, without)] })
+    await rite.ready
+    await settle(h)
+    h.type("term\r")
+    await settle(h)
+    h.type("q")
+    await settle(h)
+    const got = withReplies.join("")
+    expect(got.startsWith("\x1b[?") && got.includes("c\x1b[") && got.endsWith("Rq")).toBe(true)
+    h.type("plain\r")
+    await settle(h)
+    h.type("q")
+    await settle(h)
+    expect(without.join("")).toBe("q")
+    // Asked with no command holding the keys, the reply never reaches the line being edited.
+    await h.term.write("\x1b[c", "raw")
+    await settle(h)
+    h.type("echo done\r")
+    await settle(h)
+    expect(screen(h)).toMatch(/^done$/m)
+    expect(screen(h)).not.toMatch(/\[\?\d/)
+    rite.dispose()
+  })
+
   it("refuses raw keys when stdin is not the terminal", async () => {
     const log: string[] = []
     const h = headlessTerm(80, 24)
