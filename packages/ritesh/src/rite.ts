@@ -9,7 +9,7 @@ import { isTerminalReply } from "./term/filter.js"
 import { createVfs } from "./vfs/index.js"
 
 /** The rite version: RITE_VERSION, `rite --version`, and the parser's messages. */
-export const VERSION = "0.7.17"
+export const VERSION = "0.7.18"
 
 const DEFAULT_PROMPT = "%F{green}%n@%m%f %F{blue}%~%f %# "
 
